@@ -1,0 +1,50 @@
+use plater_core::{BedSize, PartSource, PlacementRotationStep, PrinterProfile, ResolvedPart};
+
+#[test]
+fn rotation_step_uses_v0_1_allowlist() {
+    assert_eq!(
+        PlacementRotationStep::try_from(90).unwrap().angles(),
+        [0, 90, 180, 270]
+    );
+    assert_eq!(
+        PlacementRotationStep::try_from(180).unwrap().angles(),
+        [0, 180]
+    );
+    assert_eq!(PlacementRotationStep::try_from(360).unwrap().angles(), [0]);
+    assert!(PlacementRotationStep::try_from(45).is_err());
+}
+
+#[test]
+fn printer_inner_bed_applies_spacing_on_all_edges() {
+    let printer = PrinterProfile {
+        name: "mk4".to_owned(),
+        bed: BedSize { x: 250.0, y: 210.0 },
+    };
+
+    assert_eq!(printer.inner_bed(2.0), Some(BedSize { x: 246.0, y: 206.0 }));
+    assert_eq!(printer.inner_bed(130.0), None);
+}
+
+#[test]
+fn printer_inner_bed_rejects_invalid_spacing() {
+    let printer = PrinterProfile {
+        name: "mk4".to_owned(),
+        bed: BedSize { x: 250.0, y: 210.0 },
+    };
+
+    assert_eq!(printer.inner_bed(-1.0), None);
+    assert_eq!(printer.inner_bed(f64::NAN), None);
+    assert_eq!(printer.inner_bed(f64::INFINITY), None);
+}
+
+#[test]
+fn resolved_part_has_stable_display_identity() {
+    let part = ResolvedPart {
+        display_name: "gear_2".to_owned(),
+        source: PartSource::Path("input/subdir/gear_x3.stl".into()),
+        quantity: 3,
+    };
+
+    assert_eq!(part.display_name, "gear_2");
+    assert_eq!(part.quantity, 3);
+}
