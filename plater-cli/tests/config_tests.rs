@@ -1,0 +1,198 @@
+use camino::Utf8PathBuf;
+use plater_cli::config::{
+    CliOverrides, DefaultsConfig, PlacementRotationStepConfig, load_project_config, merge_configs,
+};
+
+#[test]
+fn config_parses_project_sets_and_printers() {
+    let config = load_project_config(
+        r#"
+        [printers.mk4]
+        bed = { x = 250, y = 210 }
+
+        [[sets]]
+        name = "brackets"
+        printer = "mk4"
+        source = { type = "directories", directories = ["./input/brackets"] }
+        include = ["left"]
+        exclude = ["draft"]
+        "#,
+    )
+    .unwrap();
+
+    assert_eq!(config.printers["mk4"].bed.x, 250.0);
+    assert_eq!(config.sets[0].name, "brackets");
+    assert_eq!(config.sets[0].include, vec!["left"]);
+}
+
+#[test]
+fn merge_order_is_defaults_global_project_cli() {
+    let global = load_project_config(
+        r#"
+        [defaults]
+        output_dir = "global-out"
+        spacing = 3.0
+        placement_rotation_step_degrees = 180
+
+        [printers.mk4]
+        bed = { x = 240, y = 200 }
+        "#,
+    )
+    .unwrap();
+
+    let project = load_project_config(
+        r#"
+        [defaults]
+        spacing = 2.0
+
+        [printers.mk4]
+        bed = { x = 250, y = 210 }
+
+        [[sets]]
+        name = "brackets"
+        printer = "mk4"
+        source = { type = "directories", directories = ["./input"] }
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(
+        Some(global),
+        project,
+        CliOverrides {
+            output_dir: Some(Utf8PathBuf::from("cli-out")),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(merged.defaults.output_dir, Utf8PathBuf::from("cli-out"));
+    assert_eq!(merged.defaults.spacing, 2.0);
+    assert_eq!(
+        merged.defaults.placement_rotation_step_degrees,
+        PlacementRotationStepConfig::OneEighty
+    );
+    assert_eq!(merged.printers["mk4"].bed.x, 250.0);
+    assert_eq!(
+        merged.warnings,
+        vec!["local printer overrides global profile: mk4"]
+    );
+}
+
+#[test]
+fn invalid_rotation_is_rejected_by_allowlist() {
+    let error = load_project_config(
+        r#"
+        [defaults]
+        placement_rotation_step_degrees = 45
+        "#,
+    )
+    .unwrap_err();
+
+    assert!(format!("{error:#}").contains("45"));
+}
+
+#[test]
+fn unknown_config_fields_are_rejected() {
+    let error = load_project_config(
+        r#"
+        [defaults]
+        spcing = 2.0
+        "#,
+    )
+    .unwrap_err();
+
+    assert!(format!("{error:#}").contains("spcing"));
+}
+
+#[test]
+fn resolved_spacing_must_be_finite_and_non_negative() {
+    for spacing in ["-1.0", "nan", "inf"] {
+        let project = load_project_config(&format!(
+            r#"
+            [defaults]
+            spacing = {spacing}
+            "#
+        ))
+        .unwrap();
+
+        let error = merge_configs(None, project, CliOverrides::default()).unwrap_err();
+
+        assert!(error.to_string().contains("spacing"));
+    }
+}
+
+#[test]
+fn printer_bed_dimensions_must_be_finite_and_positive() {
+    for dimension in ["0.0", "-1.0", "nan", "inf"] {
+        let project = load_project_config(&format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = {dimension}, y = 210 }}
+            "#
+        ))
+        .unwrap();
+
+        let error = merge_configs(None, project, CliOverrides::default()).unwrap_err();
+
+        assert!(error.to_string().contains("mk4"));
+        assert!(error.to_string().contains("bed"));
+    }
+}
+
+#[test]
+fn sets_reference_existing_printer_profiles() {
+    let project = load_project_config(
+        r#"
+        [[sets]]
+        name = "brackets"
+        printer = "missing"
+        source = { type = "directories", directories = ["./input"] }
+        "#,
+    )
+    .unwrap();
+
+    let error = merge_configs(None, project, CliOverrides::default()).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("set references missing printer profile: brackets -> missing")
+    );
+}
+
+#[test]
+fn global_config_must_not_define_sets() {
+    let global = load_project_config(
+        r#"
+        [printers.mk4]
+        bed = { x = 250, y = 210 }
+
+        [[sets]]
+        name = "global-set"
+        printer = "mk4"
+        source = { type = "directories", directories = ["./input"] }
+        "#,
+    )
+    .unwrap();
+
+    let project = load_project_config("").unwrap();
+    let error = merge_configs(Some(global), project, CliOverrides::default()).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("global config must not define sets")
+    );
+}
+
+#[test]
+fn built_in_defaults_match_v0_1_spec() {
+    let defaults = DefaultsConfig::default();
+
+    assert_eq!(defaults.output_dir, Utf8PathBuf::from("output"));
+    assert_eq!(defaults.spacing, 2.0);
+    assert_eq!(
+        defaults.placement_rotation_step_degrees,
+        PlacementRotationStepConfig::Ninety
+    );
+}

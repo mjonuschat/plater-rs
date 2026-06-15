@@ -1,0 +1,252 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context, Result, anyhow, bail};
+use camino::Utf8PathBuf;
+use serde::Deserialize;
+
+/// Placement rotation step accepted from TOML config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlacementRotationStepConfig {
+    /// Try 0, 90, 180, and 270 degree rotations.
+    #[default]
+    Ninety,
+    /// Try 0 and 180 degree rotations.
+    OneEighty,
+    /// Try only 0 degrees. This corresponds to TOML value `360`.
+    None,
+}
+
+impl<'de> Deserialize<'de> for PlacementRotationStepConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = u16::deserialize(deserializer)?;
+        match value {
+            90 => Ok(Self::Ninety),
+            180 => Ok(Self::OneEighty),
+            360 => Ok(Self::None),
+            other => Err(serde::de::Error::custom(format!(
+                "unsupported placement_rotation_step_degrees value: {other}"
+            ))),
+        }
+    }
+}
+
+impl From<PlacementRotationStepConfig> for plater_core::PlacementRotationStep {
+    fn from(value: PlacementRotationStepConfig) -> Self {
+        match value {
+            PlacementRotationStepConfig::Ninety => Self::Ninety,
+            PlacementRotationStepConfig::OneEighty => Self::OneEighty,
+            PlacementRotationStepConfig::None => Self::None,
+        }
+    }
+}
+
+/// Fully resolved default settings after applying built-in, global, project, and CLI values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DefaultsConfig {
+    /// Directory where generated outputs should be written.
+    pub output_dir: Utf8PathBuf,
+    /// Requested spacing in millimeters.
+    pub spacing: f64,
+    /// Cardinal placement rotation step.
+    pub placement_rotation_step_degrees: PlacementRotationStepConfig,
+}
+
+impl Default for DefaultsConfig {
+    fn default() -> Self {
+        Self {
+            output_dir: "output".into(),
+            spacing: 2.0,
+            placement_rotation_step_degrees: PlacementRotationStepConfig::Ninety,
+        }
+    }
+}
+
+/// Optional defaults as they appear in one TOML config file.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct PartialDefaultsConfig {
+    /// Optional output directory override.
+    pub output_dir: Option<Utf8PathBuf>,
+    /// Optional spacing override in millimeters.
+    pub spacing: Option<f64>,
+    /// Optional placement rotation step override.
+    pub placement_rotation_step_degrees: Option<PlacementRotationStepConfig>,
+}
+
+/// Two-dimensional printer bed dimensions from config, in millimeters.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BedConfig {
+    /// Printable width along the X axis, in millimeters.
+    pub x: f64,
+    /// Printable depth along the Y axis, in millimeters.
+    pub y: f64,
+}
+
+/// Printer profile parsed from config.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrinterConfig {
+    /// Printable bed dimensions.
+    pub bed: BedConfig,
+}
+
+/// Source definition for one configured set.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum SourceConfig {
+    /// Recursively discover STL files under the listed directories.
+    #[serde(rename = "directories")]
+    Directories {
+        /// Source directories to scan.
+        directories: Vec<Utf8PathBuf>,
+    },
+}
+
+/// One named batch of parts to discover and pack.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetConfig {
+    /// User-facing set name.
+    pub name: String,
+    /// Printer profile name used by this set.
+    pub printer: String,
+    /// Filesystem source for this set.
+    pub source: SourceConfig,
+    /// Substrings that must appear in filenames when non-empty.
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// Substrings that exclude matching filenames.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+/// Config loaded from a TOML file before merge and validation.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectConfig {
+    /// Optional default overrides.
+    #[serde(default)]
+    pub defaults: PartialDefaultsConfig,
+    /// Named printer profiles.
+    #[serde(default)]
+    pub printers: BTreeMap<String, PrinterConfig>,
+    /// Project-local sets. Global config files must not define sets.
+    #[serde(default)]
+    pub sets: Vec<SetConfig>,
+}
+
+/// Values supplied by command-line flags that override TOML config.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CliOverrides {
+    /// Optional output directory override.
+    pub output_dir: Option<Utf8PathBuf>,
+}
+
+/// Config after applying merge order and validation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedConfig {
+    /// Resolved default settings.
+    pub defaults: DefaultsConfig,
+    /// Resolved printer profiles by name.
+    pub printers: BTreeMap<String, PrinterConfig>,
+    /// Project-local sets to process.
+    pub sets: Vec<SetConfig>,
+    /// Human-readable config warnings emitted by CLI resolution.
+    pub warnings: Vec<String>,
+}
+
+/// Parses a TOML config file into an unmerged config structure.
+pub fn load_project_config(input: &str) -> Result<ProjectConfig> {
+    toml::from_str(input).context("config TOML could not be parsed")
+}
+
+/// Merges optional global config, project config, and CLI overrides into a resolved config.
+pub fn merge_configs(
+    global: Option<ProjectConfig>,
+    project: ProjectConfig,
+    cli: CliOverrides,
+) -> Result<ResolvedConfig> {
+    let mut defaults = DefaultsConfig::default();
+    let mut printers = BTreeMap::new();
+    let mut warnings = Vec::new();
+
+    if let Some(global_config) = global {
+        if !global_config.sets.is_empty() {
+            bail!("global config must not define sets");
+        }
+        apply_defaults(&mut defaults, global_config.defaults);
+        printers.extend(global_config.printers);
+    }
+
+    let global_names: BTreeSet<_> = printers.keys().cloned().collect();
+    for name in project.printers.keys() {
+        if global_names.contains(name) {
+            warnings.push(format!("local printer overrides global profile: {name}"));
+        }
+    }
+
+    apply_defaults(&mut defaults, project.defaults);
+    printers.extend(project.printers);
+
+    if let Some(output_dir) = cli.output_dir {
+        defaults.output_dir = output_dir;
+    }
+
+    for set in &project.sets {
+        if !printers.contains_key(&set.printer) {
+            bail!(
+                "set references missing printer profile: {} -> {}",
+                set.name,
+                set.printer
+            );
+        }
+    }
+
+    validate_defaults(&defaults)?;
+    validate_printers(&printers)?;
+
+    Ok(ResolvedConfig {
+        defaults,
+        printers,
+        sets: project.sets,
+        warnings,
+    })
+}
+
+fn apply_defaults(defaults: &mut DefaultsConfig, partial: PartialDefaultsConfig) {
+    if let Some(output_dir) = partial.output_dir {
+        defaults.output_dir = output_dir;
+    }
+    if let Some(spacing) = partial.spacing {
+        defaults.spacing = spacing;
+    }
+    if let Some(step) = partial.placement_rotation_step_degrees {
+        defaults.placement_rotation_step_degrees = step;
+    }
+}
+
+fn validate_defaults(defaults: &DefaultsConfig) -> Result<()> {
+    if !defaults.spacing.is_finite() || defaults.spacing < 0.0 {
+        return Err(anyhow!("spacing must be finite and non-negative"));
+    }
+
+    Ok(())
+}
+
+fn validate_printers(printers: &BTreeMap<String, PrinterConfig>) -> Result<()> {
+    for (name, printer) in printers {
+        if !printer.bed.x.is_finite()
+            || !printer.bed.y.is_finite()
+            || printer.bed.x <= 0.0
+            || printer.bed.y <= 0.0
+        {
+            bail!("printer profile {name} bed dimensions must be finite and greater than zero");
+        }
+    }
+
+    Ok(())
+}
