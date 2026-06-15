@@ -1,4 +1,7 @@
 //! Library entry points for the plater-rs command-line application.
 
+pub mod args;
 pub mod config;
 pub mod discover;
+pub mod report;
+pub mod run;
