@@ -1,0 +1,22 @@
+[workspace]
+members = ["plater-core", "plater-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/mjonuschat/plater-rs"
+rust-version = "1.88"
+
+[workspace.dependencies]
+anyhow = "1"
+assert_cmd = "2"
+camino = { version = "1", features = ["serde1"] }
+clap = { version = "4", features = ["derive"] }
+predicates = "3"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+thiserror = "1"
+toml = "0.8"
+walkdir = "2"

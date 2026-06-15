@@ -1,0 +1,14 @@
+# cargo-release workspace configuration
+# https://github.com/crate-ci/cargo-release
+
+allow-branch = ["main"]
+sign-commit = true
+sign-tag = true
+push = true
+publish = false
+shared-version = true
+consolidate-commits = true
+tag-name = "v{{version}}"
+tag-message = "v{{version}}"
+pre-release-commit-message = "chore(release): bump version to v{{version}}"
+pre-release-hook = ["git", "cliff", "--output", "CHANGELOG.md", "--tag", "v{{version}}"]
