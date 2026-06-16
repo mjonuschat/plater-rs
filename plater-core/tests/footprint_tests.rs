@@ -40,6 +40,22 @@ fn extracts_square_area_from_projected_triangles() {
 }
 
 #[test]
+fn projected_triangle_winding_does_not_change_occupied_area() {
+    let mesh = Mesh {
+        triangles: vec![
+            tri((0.0, 0.0), (10.0, 0.0), (10.0, 10.0)),
+            tri((0.0, 0.0), (0.0, 10.0), (10.0, 10.0)),
+        ],
+    };
+
+    let result = extract_footprint("mixed-winding-square", &mesh).unwrap();
+
+    assert!(result.warnings.is_empty());
+    assert_eq!(result.footprint.island_count, 1);
+    assert!((result.footprint.area - 100.0).abs() < 0.001);
+}
+
+#[test]
 fn preserves_through_hole() {
     let mesh = Mesh {
         triangles: vec![

@@ -71,27 +71,26 @@ fn projected_triangle_union(triangles: &[Triangle]) -> MultiPolygon<f64> {
 }
 
 fn projected_triangle(triangle: &Triangle) -> Polygon<f64> {
-    Polygon::new(
-        LineString::new(vec![
-            Coord {
-                x: triangle.vertices[0].x as f64,
-                y: triangle.vertices[0].y as f64,
-            },
-            Coord {
-                x: triangle.vertices[1].x as f64,
-                y: triangle.vertices[1].y as f64,
-            },
-            Coord {
-                x: triangle.vertices[2].x as f64,
-                y: triangle.vertices[2].y as f64,
-            },
-            Coord {
-                x: triangle.vertices[0].x as f64,
-                y: triangle.vertices[0].y as f64,
-            },
-        ]),
-        vec![],
-    )
+    let mut exterior = LineString::new(vec![
+        Coord {
+            x: triangle.vertices[0].x as f64,
+            y: triangle.vertices[0].y as f64,
+        },
+        Coord {
+            x: triangle.vertices[1].x as f64,
+            y: triangle.vertices[1].y as f64,
+        },
+        Coord {
+            x: triangle.vertices[2].x as f64,
+            y: triangle.vertices[2].y as f64,
+        },
+        Coord {
+            x: triangle.vertices[0].x as f64,
+            y: triangle.vertices[0].y as f64,
+        },
+    ]);
+    exterior.make_winding_order(WindingOrder::CounterClockwise);
+    Polygon::new(exterior, vec![])
 }
 
 /// Returns a stable text fingerprint for normalized footprint geometry.
