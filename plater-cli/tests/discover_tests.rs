@@ -1,7 +1,8 @@
 use std::fs;
 
 use camino::Utf8Path;
-use plater_cli::discover::{MAX_QUANTITY, discover_set, parse_quantity_directive};
+use plater_cli::discover::{discover_set, parse_part_filename};
+use plater_core::ModelTransform;
 use tempfile::Builder;
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -15,55 +16,99 @@ fn touch(path: &Utf8Path) {
 }
 
 #[test]
-fn quantity_directive_is_strict_and_case_sensitive() {
-    assert_eq!(parse_quantity_directive("gear_x12.stl").unwrap(), 12);
-    assert_eq!(parse_quantity_directive("gear.stl").unwrap(), 1);
-    assert_eq!(parse_quantity_directive("gear_X12.stl").unwrap(), 1);
-    assert_eq!(
-        parse_quantity_directive("BTT_xSB_PCB_Mount.stl").unwrap(),
-        1
-    );
-    assert!(
-        parse_quantity_directive("gear_x0.stl")
-            .unwrap_err()
-            .to_string()
-            .contains("greater than zero")
-    );
-    assert!(
-        parse_quantity_directive("gear_x.stl")
-            .unwrap_err()
-            .to_string()
-            .contains("no decimal digits")
-    );
-    assert!(
-        parse_quantity_directive("gear_x2_spare_x3.stl")
-            .unwrap_err()
-            .to_string()
-            .contains("multiple")
-    );
-    let too_large = format!("gear_x{}.stl", MAX_QUANTITY + 1);
-    assert!(
-        parse_quantity_directive(&too_large)
-            .unwrap_err()
-            .to_string()
-            .contains("exceeds maximum")
-    );
+fn terminal_directives_are_composable_and_case_sensitive() {
+    let identity = ModelTransform::default();
+
+    let parsed = parse_part_filename("gear_r90_s50_x12.stl", identity).unwrap();
+    assert_eq!(parsed.display_base, "gear");
+    assert_eq!(parsed.quantity, 12);
+    assert_eq!(parsed.transform.model_rotation_degrees, 90);
+    assert_eq!(parsed.transform.scale_percent, 50);
+
+    let parsed = parse_part_filename("gear_x12_s125_r450.stl", identity).unwrap();
+    assert_eq!(parsed.display_base, "gear");
+    assert_eq!(parsed.quantity, 12);
+    assert_eq!(parsed.transform.model_rotation_degrees, 90);
+    assert_eq!(parsed.transform.scale_percent, 125);
+
+    let parsed = parse_part_filename("gear_X12_R90_S50.stl", identity).unwrap();
+    assert_eq!(parsed.display_base, "gear_X12_R90_S50");
+    assert_eq!(parsed.quantity, 1);
+    assert_eq!(parsed.transform, identity);
 }
 
 #[test]
-fn middle_x_text_is_not_a_quantity_directive() {
+fn middle_marker_text_is_literal_basename_text() {
+    let parsed =
+        parse_part_filename("BTT_xSB_PCB_Mount_r90.stl", ModelTransform::default()).unwrap();
+
+    assert_eq!(parsed.display_base, "BTT_xSB_PCB_Mount");
+    assert_eq!(parsed.quantity, 1);
+    assert_eq!(parsed.transform.model_rotation_degrees, 90);
+
+    let parsed = parse_part_filename("gear_x2_spare_x3.stl", ModelTransform::default()).unwrap();
+
+    assert_eq!(parsed.display_base, "gear_x2_spare");
+    assert_eq!(parsed.quantity, 3);
+
+    let parsed = parse_part_filename("x4.stl", ModelTransform::default()).unwrap();
+
+    assert_eq!(parsed.display_base, "x4");
+    assert_eq!(parsed.quantity, 1);
+}
+
+#[test]
+fn terminal_malformed_or_duplicate_directives_are_rejected() {
+    for (file_name, expected) in [
+        ("gear_x.stl", "quantity directive has no decimal digits"),
+        ("gear_r.stl", "rotation directive has no decimal digits"),
+        ("gear_s.stl", "scale directive has no decimal digits"),
+        (
+            "gear_x0.stl",
+            "quantity directive must be greater than zero",
+        ),
+        ("gear_s0.stl", "scale_percent"),
+        ("gear_x2_x3.stl", "duplicate quantity directive"),
+        ("gear_r90_r180.stl", "duplicate rotation directive"),
+        ("gear_s50_s75.stl", "duplicate scale directive"),
+    ] {
+        let error = parse_part_filename(file_name, ModelTransform::default()).unwrap_err();
+        assert!(
+            error.to_string().contains(expected),
+            "file_name={file_name} error={error:#}"
+        );
+    }
+}
+
+#[test]
+fn filename_directives_override_only_the_axis_they_mention() {
+    let default = ModelTransform {
+        model_rotation_degrees: 90,
+        scale_percent: 50,
+    };
+
+    let parsed = parse_part_filename("gear_s75.stl", default).unwrap();
+
+    assert_eq!(parsed.transform.model_rotation_degrees, 90);
+    assert_eq!(parsed.transform.scale_percent, 75);
+}
+
+#[test]
+fn discovery_uses_terminal_directives() {
     let temp = Builder::new().prefix("plater").tempdir().unwrap();
     let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
 
     touch(&root.join("BTT_xSB_PCB_Mount.stl"));
-    touch(&root.join("spring_x2.stl"));
+    touch(&root.join("spring_r90_s50_x2.stl"));
 
-    let parts = discover_set(&[root], &[], &[]).unwrap();
+    let parts = discover_set(&[root], &[], &[], ModelTransform::default()).unwrap();
 
     assert_eq!(parts[0].display_name, "BTT_xSB_PCB_Mount");
     assert_eq!(parts[0].quantity, 1);
     assert_eq!(parts[1].display_name, "spring");
     assert_eq!(parts[1].quantity, 2);
+    assert_eq!(parts[1].transform.model_rotation_degrees, 90);
+    assert_eq!(parts[1].transform.scale_percent, 50);
 }
 
 #[test]
@@ -77,7 +122,13 @@ fn discovery_ignores_hidden_non_stl_and_excluded_files() {
     touch(&root.join("visible/.hidden.stl"));
     fs::write(root.join("visible/readme.txt"), b"ignored").unwrap();
 
-    let parts = discover_set(&[root], &["gear".to_owned()], &["draft".to_owned()]).unwrap();
+    let parts = discover_set(
+        &[root],
+        &["gear".to_owned()],
+        &["draft".to_owned()],
+        ModelTransform::default(),
+    )
+    .unwrap();
 
     assert_eq!(parts.len(), 1);
     assert_eq!(parts[0].display_name, "gear");
@@ -92,7 +143,13 @@ fn explicitly_configured_hidden_root_is_honored() {
     touch(&root.join(".staging/gear.stl"));
     touch(&root.join(".staging/.ignored/hidden_gear.stl"));
 
-    let parts = discover_set(&[root.join(".staging")], &[], &[]).unwrap();
+    let parts = discover_set(
+        &[root.join(".staging")],
+        &[],
+        &[],
+        ModelTransform::default(),
+    )
+    .unwrap();
 
     assert_eq!(parts.len(), 1);
     assert_eq!(parts[0].display_name, "gear");
@@ -107,7 +164,7 @@ fn duplicate_display_names_are_stable() {
     touch(&root.join("b/gear.stl"));
     touch(&root.join("c/gear.stl"));
 
-    let parts = discover_set(&[root], &[], &[]).unwrap();
+    let parts = discover_set(&[root], &[], &[], ModelTransform::default()).unwrap();
 
     assert_eq!(parts[0].display_name, "gear");
     assert_eq!(parts[1].display_name, "gear_2");
@@ -123,7 +180,7 @@ fn generated_display_suffixes_do_not_collide_with_literal_names() {
     touch(&root.join("b/gear.stl"));
     touch(&root.join("c/gear_2.stl"));
 
-    let parts = discover_set(&[root], &[], &[]).unwrap();
+    let parts = discover_set(&[root], &[], &[], ModelTransform::default()).unwrap();
 
     assert_eq!(parts[0].display_name, "gear");
     assert_eq!(parts[1].display_name, "gear_3");
@@ -138,7 +195,13 @@ fn duplicate_root_spellings_are_deduplicated_by_canonical_path() {
 
     touch(&input.join("gear.stl"));
 
-    let parts = discover_set(&[input.clone(), root.join("input/../input")], &[], &[]).unwrap();
+    let parts = discover_set(
+        &[input.clone(), root.join("input/../input")],
+        &[],
+        &[],
+        ModelTransform::default(),
+    )
+    .unwrap();
 
     assert_eq!(parts.len(), 1);
     assert_eq!(parts[0].display_name, "gear");
@@ -154,7 +217,7 @@ fn non_utf8_non_stl_files_are_ignored() {
     let invalid_name = OsString::from_vec(b"not-utf8-\xFF.txt".to_vec());
     fs::write(temp.path().join(invalid_name), b"ignored").unwrap();
 
-    let parts = discover_set(&[root], &[], &[]).unwrap();
+    let parts = discover_set(&[root], &[], &[], ModelTransform::default()).unwrap();
 
     assert_eq!(parts.len(), 1);
     assert_eq!(parts[0].display_name, "gear");

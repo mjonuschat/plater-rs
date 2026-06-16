@@ -8,6 +8,7 @@ use plater_core::PackProgress;
 use crate::args::Args;
 use crate::config::{
     CliOverrides, Layout, Slicer, SourceConfig, load_project_config, merge_configs,
+    set_model_transform,
 };
 use crate::discover::discover_set;
 use crate::progress::{CliProgressEvent, render_progress};
@@ -70,7 +71,8 @@ pub fn run(args: Args) -> Result<()> {
     for set in selected_sets {
         let SourceConfig::Directories { directories } = &set.source;
         let directories = resolve_directories(&project_dir, directories);
-        let parts = discover_set(&directories, &set.include, &set.exclude)
+        let set_transform = set_model_transform(&merged.defaults, &set)?;
+        let parts = discover_set(&directories, &set.include, &set.exclude, set_transform)
             .with_context(|| format!("failed to discover set {}", set.name))?;
         discovered.push((set, parts));
     }

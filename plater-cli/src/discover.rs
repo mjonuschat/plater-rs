@@ -20,6 +20,7 @@ pub fn discover_set(
     directories: &[Utf8PathBuf],
     include: &[String],
     exclude: &[String],
+    default_transform: ModelTransform,
 ) -> Result<Vec<ResolvedPart>> {
     let mut paths = BTreeSet::new();
 
@@ -56,17 +57,17 @@ pub fn discover_set(
     let mut reserved_names = BTreeSet::new();
     for path in paths {
         let file_name = path.file_name().unwrap_or_default().to_owned();
-        let quantity = parse_quantity_directive(&file_name)?;
-        let base = display_base_name(&path);
-        reserved_names.insert(base.clone());
-        discovered.push((path, quantity, base));
+        let parsed = parse_part_filename(&file_name, default_transform)?;
+        reserved_names.insert(parsed.display_base.clone());
+        discovered.push((path, parsed));
     }
 
     let mut base_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut used_names: BTreeSet<String> = BTreeSet::new();
     let mut parts = Vec::new();
 
-    for (path, quantity, base) in discovered {
+    for (path, parsed) in discovered {
+        let base = parsed.display_base;
         let count = base_counts.entry(base.clone()).or_insert(0);
         let display_name = loop {
             *count += 1;
@@ -86,40 +87,140 @@ pub fn discover_set(
         parts.push(ResolvedPart {
             display_name,
             source: PartSource::Path(path),
-            quantity,
-            transform: ModelTransform::default(),
+            quantity: parsed.quantity,
+            transform: parsed.transform,
         });
     }
 
     Ok(parts)
 }
 
+/// Filename metadata parsed from terminal plater-rs directives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedPartFilename {
+    /// Display-name base before duplicate suffixing.
+    pub display_base: String,
+    /// Number of instances requested for this STL.
+    pub quantity: usize,
+    /// Model transform resolved from set defaults and filename overrides.
+    pub transform: ModelTransform,
+}
+
 /// Parses the lowercase `_xN` quantity directive from a filename.
 ///
-/// Files without a terminal `_xN` suffix have quantity `1`. `_x0`, terminal `_x`, multiple
-/// numeric directives, integer overflow, and values above [`MAX_QUANTITY`] are rejected.
+/// Files without a terminal `_xN` suffix have quantity `1`. `_x0`, terminal `_x`, duplicate
+/// quantity directives, integer overflow, and values above [`MAX_QUANTITY`] are rejected.
 pub fn parse_quantity_directive(file_name: &str) -> Result<usize> {
+    Ok(parse_part_filename(file_name, ModelTransform::default())?.quantity)
+}
+
+/// Parses terminal plater-rs filename directives.
+///
+/// Directives are lowercase terminal underscore tokens only: `_xN` for quantity, `_rN` for
+/// baked model-Z rotation degrees, and `_sN` for uniform percent scale. The suffix tokens are
+/// composable in any order, each axis may appear once, and middle `_x`/`_r`/`_s` text is part of
+/// the display base.
+pub fn parse_part_filename(
+    file_name: &str,
+    default_transform: ModelTransform,
+) -> Result<ParsedPartFilename> {
     let stem = Utf8Path::new(file_name).file_stem().unwrap_or(file_name);
-    let occurrences = quantity_occurrences(stem);
-    let terminal = occurrences
-        .iter()
-        .find(|occurrence| occurrence.digits_end == stem.len());
+    let mut tokens: Vec<&str> = stem.split('_').collect();
+    let mut quantity = 1;
+    let mut model_rotation_degrees = default_transform.model_rotation_degrees;
+    let mut scale_percent = default_transform.scale_percent;
+    let mut seen_quantity = false;
+    let mut seen_rotation = false;
+    let mut seen_scale = false;
 
-    let Some(terminal) = terminal else {
-        if stem.ends_with("_x") {
-            bail!("quantity directive has no decimal digits: {file_name}");
+    while tokens.len() > 1 {
+        let token = tokens.last().copied().unwrap_or_default();
+        let Some(kind) = directive_kind(token) else {
+            break;
+        };
+        let digits = &token[1..];
+        if digits.is_empty() {
+            bail!(
+                "{} directive has no decimal digits: {file_name}",
+                directive_name(kind)
+            );
         }
-        return Ok(1);
+
+        match kind {
+            DirectiveKind::Quantity => {
+                if seen_quantity {
+                    bail!("duplicate quantity directive: {file_name}");
+                }
+                seen_quantity = true;
+                quantity = parse_quantity_value(digits, file_name)?;
+            }
+            DirectiveKind::Rotation => {
+                if seen_rotation {
+                    bail!("duplicate rotation directive: {file_name}");
+                }
+                seen_rotation = true;
+                let degrees = digits
+                    .parse::<u64>()
+                    .with_context(|| format!("rotation directive is too large: {file_name}"))?;
+                model_rotation_degrees = crate::config::normalize_model_rotation_degrees(degrees)?;
+            }
+            DirectiveKind::Scale => {
+                if seen_scale {
+                    bail!("duplicate scale directive: {file_name}");
+                }
+                seen_scale = true;
+                let scale = digits
+                    .parse::<u64>()
+                    .with_context(|| format!("scale directive is too large: {file_name}"))?;
+                scale_percent = crate::config::validate_scale_percent(scale)?;
+            }
+        }
+
+        tokens.pop();
+    }
+
+    Ok(ParsedPartFilename {
+        display_base: tokens.join("_"),
+        quantity,
+        transform: ModelTransform {
+            model_rotation_degrees,
+            scale_percent,
+        },
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DirectiveKind {
+    Quantity,
+    Rotation,
+    Scale,
+}
+
+fn directive_kind(token: &str) -> Option<DirectiveKind> {
+    let bytes = token.as_bytes();
+    let (&marker, digits) = bytes.split_first()?;
+    let kind = match marker {
+        b'x' => DirectiveKind::Quantity,
+        b'r' => DirectiveKind::Rotation,
+        b's' => DirectiveKind::Scale,
+        _ => return None,
     };
-
-    if occurrences.len() > 1 {
-        bail!("file contains multiple _xN quantity directives: {file_name}");
+    if digits.iter().all(u8::is_ascii_digit) {
+        Some(kind)
+    } else {
+        None
     }
-    if terminal.digits_start == terminal.digits_end {
-        bail!("quantity directive has no decimal digits: {file_name}");
-    }
+}
 
-    let value = &stem[terminal.digits_start..terminal.digits_end];
+fn directive_name(kind: DirectiveKind) -> &'static str {
+    match kind {
+        DirectiveKind::Quantity => "quantity",
+        DirectiveKind::Rotation => "rotation",
+        DirectiveKind::Scale => "scale",
+    }
+}
+
+fn parse_quantity_value(value: &str, file_name: &str) -> Result<usize> {
     let quantity = value
         .parse::<usize>()
         .with_context(|| format!("quantity directive is too large: {file_name}"))?;
@@ -129,39 +230,7 @@ pub fn parse_quantity_directive(file_name: &str) -> Result<usize> {
     if quantity > MAX_QUANTITY {
         bail!("quantity directive exceeds maximum {MAX_QUANTITY}: {file_name}");
     }
-
     Ok(quantity)
-}
-
-#[derive(Debug, Clone, Copy)]
-struct QuantityOccurrence {
-    marker_start: usize,
-    digits_start: usize,
-    digits_end: usize,
-}
-
-fn quantity_occurrences(stem: &str) -> Vec<QuantityOccurrence> {
-    let bytes = stem.as_bytes();
-    let mut occurrences = Vec::new();
-
-    for index in 0..bytes.len().saturating_sub(1) {
-        if bytes[index] == b'_' && bytes[index + 1] == b'x' {
-            let start = index + 2;
-            let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            if end > start {
-                occurrences.push(QuantityOccurrence {
-                    marker_start: index,
-                    digits_start: start,
-                    digits_end: end,
-                });
-            }
-        }
-    }
-
-    occurrences
 }
 
 fn canonicalize_directory(directory: &Utf8Path) -> Result<Utf8PathBuf> {
@@ -196,19 +265,6 @@ fn passes_filters(path: &Path, include: &[String], exclude: &[String]) -> bool {
     let included = include.is_empty() || include.iter().any(|needle| file_name.contains(needle));
     let excluded = exclude.iter().any(|needle| file_name.contains(needle));
     included && !excluded
-}
-
-fn display_base_name(path: &Utf8Path) -> String {
-    strip_quantity(path.file_stem().unwrap_or_default()).to_owned()
-}
-
-fn strip_quantity(stem: &str) -> &str {
-    let occurrences = quantity_occurrences(stem);
-    if occurrences.len() == 1 && occurrences[0].digits_end == stem.len() {
-        &stem[..occurrences[0].marker_start]
-    } else {
-        stem
-    }
 }
 
 #[cfg(test)]
