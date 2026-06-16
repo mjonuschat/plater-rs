@@ -258,3 +258,97 @@ fn full_run_rejects_output_collision() {
         .stderr(predicate::str::contains("failed to write"))
         .stderr(predicate::str::contains("output path already exists"));
 }
+
+#[test]
+fn explicit_per_plate_output_mode_preserves_v0_1_layout() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::write(
+        input.join("square.stl"),
+        "solid square\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 0 0\n vertex 10 10 0\n endloop\n endfacet\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 10 0\n vertex 0 10 0\n endloop\n endfacet\n\
+         endsolid square\n",
+    )
+    .unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--output-mode")
+        .arg("per-plate")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Wrote 1 plate"));
+
+    assert!(output.join("mk4/brackets/plate_001.3mf").exists());
+}
+
+#[test]
+fn multibed_output_mode_fails_clearly_until_writer_exists() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::write(
+        input.join("square.stl"),
+        "solid square\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 0 0\n vertex 10 10 0\n endloop\n endfacet\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 10 0\n vertex 0 10 0\n endloop\n endfacet\n\
+         endsolid square\n",
+    )
+    .unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--output-mode")
+        .arg("multi-bed")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "multi-bed output is not implemented yet",
+        ));
+}

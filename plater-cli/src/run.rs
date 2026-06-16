@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use clap::Parser;
 
-use crate::args::Args;
+use crate::args::{Args, OutputMode};
 use crate::config::{CliOverrides, SourceConfig, load_project_config, merge_configs};
 use crate::discover::discover_set;
 use crate::report::dry_run_report;
@@ -96,10 +96,17 @@ pub fn run(args: Args) -> Result<()> {
             .join(&set.printer)
             .join(&set.name);
 
-        for plate in &result.plates {
-            let path = set_output_dir.join(format!("plate_{:03}.3mf", plate.index));
-            plater_core::write_plate_3mf(&path, &result.parts, plate)
-                .with_context(|| format!("failed to write {}", path))?;
+        match args.output_mode {
+            OutputMode::PerPlate => {
+                for plate in &result.plates {
+                    let path = set_output_dir.join(format!("plate_{:03}.3mf", plate.index));
+                    plater_core::write_plate_3mf(&path, &result.parts, plate)
+                        .with_context(|| format!("failed to write {}", path))?;
+                }
+            }
+            OutputMode::MultiBed => {
+                bail!("multi-bed output is not implemented yet");
+            }
         }
 
         print!(
