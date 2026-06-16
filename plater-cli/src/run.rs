@@ -1,12 +1,14 @@
-use std::fs;
+use std::{fs, time::Instant};
 
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use clap::Parser;
+use plater_core::PackProgress;
 
 use crate::args::{Args, OutputMode};
 use crate::config::{CliOverrides, SourceConfig, load_project_config, merge_configs};
 use crate::discover::discover_set;
+use crate::progress::{CliProgressEvent, render_progress};
 use crate::report::dry_run_report;
 
 /// Parses process arguments and executes the CLI command.
@@ -19,6 +21,7 @@ pub fn run_from_env() -> Result<()> {
 /// `--dry-run` stops after config resolution and discovery. A normal run loads meshes, extracts
 /// footprints, packs each selected set, and writes one 3MF file per produced plate.
 pub fn run(args: Args) -> Result<()> {
+    let command_started = Instant::now();
     let project_dir = args
         .project_config_path
         .parent()
@@ -74,6 +77,15 @@ pub fn run(args: Args) -> Result<()> {
 
     for (set, parts) in discovered {
         let printer_config = &merged.printers[&set.printer];
+        let set_started = Instant::now();
+        let file_count = parts.len();
+        let instance_count = parts.iter().map(|part| part.quantity).sum::<usize>();
+        render_progress(CliProgressEvent::SetStarted {
+            set_name: &set.name,
+            file_count,
+            instance_count,
+        })?;
+
         let request = plater_core::PackRequest {
             set_name: set.name.clone(),
             printer: plater_core::PrinterProfile {
@@ -88,8 +100,23 @@ pub fn run(args: Args) -> Result<()> {
             parts,
         };
 
-        let result = plater_core::pack(request)
-            .with_context(|| format!("failed to pack set {}", set.name))?;
+        let result = plater_core::pack_with_progress(request, &|event| match event {
+            PackProgress::PartPrepared {
+                current,
+                total,
+                display_name,
+            } => {
+                let _ = render_progress(CliProgressEvent::PartPrepared {
+                    current,
+                    total,
+                    display_name: &display_name,
+                });
+            }
+            PackProgress::PackingStarted { instance_count } => {
+                let _ = render_progress(CliProgressEvent::PackingStarted { instance_count });
+            }
+        })
+        .with_context(|| format!("failed to pack set {}", set.name))?;
         let set_output_dir = merged
             .defaults
             .output_dir
@@ -100,6 +127,7 @@ pub fn run(args: Args) -> Result<()> {
             OutputMode::PerPlate => {
                 for plate in &result.plates {
                     let path = set_output_dir.join(format!("plate_{:03}.3mf", plate.index));
+                    render_progress(CliProgressEvent::OutputWriteStarted { path: &path })?;
                     plater_core::write_plate_3mf(&path, &result.parts, plate)
                         .with_context(|| format!("failed to write {}", path))?;
                 }
@@ -113,7 +141,16 @@ pub fn run(args: Args) -> Result<()> {
             "{}",
             crate::report::pack_report(&set.name, result.plates.len(), &result.warnings)
         );
+        render_progress(CliProgressEvent::SetCompleted {
+            set_name: &set.name,
+            plate_count: result.plates.len(),
+            elapsed_seconds: set_started.elapsed().as_secs_f64(),
+        })?;
     }
+
+    render_progress(CliProgressEvent::CommandCompleted {
+        elapsed_seconds: command_started.elapsed().as_secs_f64(),
+    })?;
 
     Ok(())
 }

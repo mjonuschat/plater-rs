@@ -167,6 +167,57 @@ fn full_run_writes_one_plate_file() {
 }
 
 #[test]
+fn full_run_prints_progress_to_stderr() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::write(
+        input.join("square.stl"),
+        "solid square\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 0 0\n vertex 10 10 0\n endloop\n endfacet\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 10 0\n vertex 0 10 0\n endloop\n endfacet\n\
+         endsolid square\n",
+    )
+    .unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Wrote 1 plate"))
+        .stderr(predicate::str::contains(
+            "Set brackets: 1 files, 1 instances",
+        ))
+        .stderr(predicate::str::contains("[1/1] Prepared square"))
+        .stderr(predicate::str::contains("Packing 1 instances"))
+        .stderr(predicate::str::contains("Writing "))
+        .stderr(predicate::str::contains("Set brackets completed"))
+        .stderr(predicate::str::contains("Completed in"));
+}
+
+#[test]
 fn full_run_reports_multi_island_warning() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");

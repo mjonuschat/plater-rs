@@ -6,6 +6,7 @@ mod input;
 mod model;
 mod nest;
 mod output;
+mod progress;
 
 pub use diagnostics::{PackError, PackWarning};
 pub use footprint::{
@@ -19,14 +20,24 @@ pub use model::{
 };
 pub use nest::nest_parts;
 pub use output::write_plate_3mf;
+pub use progress::PackProgress;
 
 /// Runs the v0.1 core packing pipeline for one resolved set.
 pub fn pack(request: PackRequest) -> Result<PackResult, PackError> {
+    pack_with_progress(request, &|_| {})
+}
+
+/// Runs the core packing pipeline and reports coarse progress events.
+pub fn pack_with_progress(
+    request: PackRequest,
+    progress: &(dyn Fn(PackProgress) + Sync),
+) -> Result<PackResult, PackError> {
     let mut parts = Vec::new();
     let mut instance_indices = Vec::new();
     let mut warnings = Vec::new();
+    let total_parts = request.parts.len();
 
-    for resolved in request.parts {
+    for (resolved_index, resolved) in request.parts.into_iter().enumerate() {
         let PartSource::Path(path) = &resolved.source;
         let mesh = load_stl_mesh(path)?;
         let footprint = extract_footprint(&resolved.display_name, &mesh)?;
@@ -34,6 +45,12 @@ pub fn pack(request: PackRequest) -> Result<PackResult, PackError> {
 
         let part_index = parts.len();
         let quantity = resolved.quantity;
+        let display_name = resolved.display_name.clone();
+        progress(PackProgress::PartPrepared {
+            current: resolved_index + 1,
+            total: total_parts,
+            display_name,
+        });
         parts.push(PackablePart {
             display_name: resolved.display_name,
             source: resolved.source,
@@ -42,6 +59,10 @@ pub fn pack(request: PackRequest) -> Result<PackResult, PackError> {
         });
         instance_indices.extend(std::iter::repeat_n(part_index, quantity));
     }
+
+    progress(PackProgress::PackingStarted {
+        instance_count: instance_indices.len(),
+    });
 
     let plates = nest_parts(
         &request.printer,
