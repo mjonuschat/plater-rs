@@ -1,8 +1,54 @@
 use std::fs;
+use std::io::Read;
 
 use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::tempdir;
+use zip::ZipArchive;
+
+fn read_zip_entry(path: &std::path::Path, name: &str) -> String {
+    let file = std::fs::File::open(path).unwrap();
+    let mut archive = ZipArchive::new(file).unwrap();
+    let mut content = String::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_string(&mut content)
+        .unwrap();
+    content
+}
+
+fn model_vertices(model: &str) -> Vec<(f64, f64, f64)> {
+    model
+        .lines()
+        .filter(|line| line.trim_start().starts_with("<vertex "))
+        .map(|line| {
+            (
+                xml_attr(line, "x").parse::<f64>().unwrap(),
+                xml_attr(line, "y").parse::<f64>().unwrap(),
+                xml_attr(line, "z").parse::<f64>().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn xml_attr<'a>(line: &'a str, name: &str) -> &'a str {
+    let needle = format!("{name}=\"");
+    let start = line.find(&needle).unwrap() + needle.len();
+    let rest = &line[start..];
+    &rest[..rest.find('"').unwrap()]
+}
+
+fn assert_contains_vertex(vertices: &[(f64, f64, f64)], expected: (f64, f64, f64)) {
+    assert!(
+        vertices.iter().any(|actual| {
+            (actual.0 - expected.0).abs() < 0.000_1
+                && (actual.1 - expected.1).abs() < 0.000_1
+                && (actual.2 - expected.2).abs() < 0.000_1
+        }),
+        "missing vertex near {expected:?}; vertices={vertices:?}"
+    );
+}
 
 #[test]
 fn version_flag_prints_package_version() {
@@ -467,4 +513,58 @@ fn orcaslicer_multi_layout_fails_until_writer_exists() {
         .stderr(predicate::str::contains(
             "orcaslicer multi-plate output is not implemented yet",
         ));
+}
+
+#[test]
+fn full_run_applies_set_defaults_and_filename_transform_overrides() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::write(
+        input.join("rect_r90_s50.stl"),
+        "solid rect\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 5\n vertex 20 0 5\n vertex 20 10 5\n endloop\n endfacet\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 5\n vertex 20 10 5\n vertex 0 10 5\n endloop\n endfacet\n\
+         endsolid rect\n",
+    )
+    .unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [defaults]
+            output_dir = "{}"
+
+            [printers.mk4]
+            bed = {{ x = 25, y = 25 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            model_rotation_degrees = 180
+            scale_percent = 200
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            output.display(),
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Wrote 1 plate"));
+
+    let model = read_zip_entry(&output.join("mk4/brackets.3mf"), "3D/3dmodel.model");
+    assert!(model.contains("name=\"rect\""));
+    let vertices = model_vertices(&model);
+    assert_contains_vertex(&vertices, (0.0, 0.0, 0.0));
+    assert_contains_vertex(&vertices, (0.0, 10.0, 0.0));
+    assert_contains_vertex(&vertices, (-5.0, 10.0, 0.0));
 }
