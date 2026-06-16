@@ -5,7 +5,7 @@ use predicates::prelude::*;
 use tempfile::tempdir;
 
 #[test]
-fn dry_run_reports_discovery_and_validation_limits() {
+fn dry_run_reports_discovered_parts() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");
     fs::create_dir_all(&input).unwrap();
@@ -36,8 +36,8 @@ fn dry_run_reports_discovery_and_validation_limits() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Set: brackets"))
-        .stdout(predicate::str::contains("gear x2"))
-        .stdout(predicate::str::contains("mesh loading was not validated"));
+        .stdout(predicate::str::contains("Printer: mk4"))
+        .stdout(predicate::str::contains("gear x2"));
 }
 
 #[test]

@@ -25,12 +25,6 @@ pub fn dry_run_report(config: &ResolvedConfig, rows: &[(SetConfig, Vec<ResolvedP
         }
     }
 
-    output.push_str(
-        "Dry-run limit: mesh loading was not validated; footprint extraction was not validated; \
-         per-part bed-fit checks were not validated; part-fit checks were not validated; output \
-         writing was not validated.\n",
-    );
-
     output
 }
 
