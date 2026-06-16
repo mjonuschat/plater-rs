@@ -2,7 +2,34 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, anyhow, bail};
 use camino::Utf8PathBuf;
+use clap::ValueEnum;
 use serde::Deserialize;
+
+/// Slicer compatibility target selected for output generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ValueEnum)]
+pub enum Slicer {
+    /// Generate output targeting PrusaSlicer.
+    #[serde(rename = "prusaslicer")]
+    #[value(name = "prusaslicer")]
+    PrusaSlicer,
+    /// Generate output targeting OrcaSlicer.
+    #[serde(rename = "orcaslicer")]
+    #[value(name = "orcaslicer")]
+    OrcaSlicer,
+}
+
+/// Output packaging layout selected for generated 3MF files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ValueEnum)]
+pub enum Layout {
+    /// Write one compatibility 3MF file per physical plate.
+    #[serde(rename = "per-plate")]
+    #[value(name = "per-plate")]
+    PerPlate,
+    /// Write all plates for a set into one slicer-specific project file.
+    #[serde(rename = "multi")]
+    #[value(name = "multi")]
+    Multi,
+}
 
 /// Placement rotation step accepted from TOML config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -48,6 +75,10 @@ impl From<PlacementRotationStepConfig> for plater_core::PlacementRotationStep {
 pub struct DefaultsConfig {
     /// Directory where generated outputs should be written.
     pub output_dir: Utf8PathBuf,
+    /// Slicer compatibility target for generated output.
+    pub slicer: Slicer,
+    /// Output packaging layout.
+    pub layout: Layout,
     /// Requested spacing in millimeters.
     pub spacing: f64,
     /// Cardinal placement rotation step.
@@ -58,6 +89,8 @@ impl Default for DefaultsConfig {
     fn default() -> Self {
         Self {
             output_dir: "output".into(),
+            slicer: Slicer::PrusaSlicer,
+            layout: Layout::Multi,
             spacing: 2.0,
             placement_rotation_step_degrees: PlacementRotationStepConfig::Ninety,
         }
@@ -70,6 +103,10 @@ impl Default for DefaultsConfig {
 pub struct PartialDefaultsConfig {
     /// Optional output directory override.
     pub output_dir: Option<Utf8PathBuf>,
+    /// Optional slicer compatibility target override.
+    pub slicer: Option<Slicer>,
+    /// Optional output packaging layout override.
+    pub layout: Option<Layout>,
     /// Optional spacing override in millimeters.
     pub spacing: Option<f64>,
     /// Optional placement rotation step override.
@@ -144,6 +181,10 @@ pub struct ProjectConfig {
 pub struct CliOverrides {
     /// Optional output directory override.
     pub output_dir: Option<Utf8PathBuf>,
+    /// Optional slicer compatibility target override.
+    pub slicer: Option<Slicer>,
+    /// Optional output packaging layout override.
+    pub layout: Option<Layout>,
 }
 
 /// Config after applying merge order and validation.
@@ -195,6 +236,12 @@ pub fn merge_configs(
     if let Some(output_dir) = cli.output_dir {
         defaults.output_dir = output_dir;
     }
+    if let Some(slicer) = cli.slicer {
+        defaults.slicer = slicer;
+    }
+    if let Some(layout) = cli.layout {
+        defaults.layout = layout;
+    }
 
     for set in &project.sets {
         if !printers.contains_key(&set.printer) {
@@ -220,6 +267,12 @@ pub fn merge_configs(
 fn apply_defaults(defaults: &mut DefaultsConfig, partial: PartialDefaultsConfig) {
     if let Some(output_dir) = partial.output_dir {
         defaults.output_dir = output_dir;
+    }
+    if let Some(slicer) = partial.slicer {
+        defaults.slicer = slicer;
+    }
+    if let Some(layout) = partial.layout {
+        defaults.layout = layout;
     }
     if let Some(spacing) = partial.spacing {
         defaults.spacing = spacing;

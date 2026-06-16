@@ -5,8 +5,10 @@ use camino::Utf8PathBuf;
 use clap::Parser;
 use plater_core::PackProgress;
 
-use crate::args::{Args, OutputMode};
-use crate::config::{CliOverrides, SourceConfig, load_project_config, merge_configs};
+use crate::args::Args;
+use crate::config::{
+    CliOverrides, Layout, Slicer, SourceConfig, load_project_config, merge_configs,
+};
 use crate::discover::discover_set;
 use crate::progress::{CliProgressEvent, render_progress};
 use crate::report::dry_run_report;
@@ -43,8 +45,11 @@ pub fn run(args: Args) -> Result<()> {
         project,
         CliOverrides {
             output_dir: args.output_dir.clone(),
+            slicer: args.slicer,
+            layout: args.layout,
         },
     )?;
+    let output_format = OutputFormat::from_target(merged.defaults.slicer, merged.defaults.layout);
 
     let selected_sets: Vec<_> = if let Some(name) = args.selected_set.as_ref() {
         let matching: Vec<_> = merged
@@ -134,9 +139,14 @@ pub fn run(args: Args) -> Result<()> {
             .output_dir
             .join(&set.printer)
             .join(&set.name);
+        let single_file_output_path = merged
+            .defaults
+            .output_dir
+            .join(&set.printer)
+            .join(format!("{}.3mf", set.name));
 
-        match args.output_mode {
-            OutputMode::PerPlate => {
+        match output_format {
+            OutputFormat::PerPlate => {
                 for plate in &result.plates {
                     let path = set_output_dir.join(format!("plate_{:03}.3mf", plate.index));
                     render_progress(CliProgressEvent::OutputWriteStarted { path: &path })?;
@@ -144,11 +154,20 @@ pub fn run(args: Args) -> Result<()> {
                         .with_context(|| format!("failed to write {}", path))?;
                 }
             }
-            OutputMode::MultiBed => {
-                let path = set_output_dir.join(format!("{}.3mf", set.name));
-                render_progress(CliProgressEvent::OutputWriteStarted { path: &path })?;
-                plater_core::write_multibed_3mf(&path, &result.parts, &result.plates, printer_bed)
-                    .with_context(|| format!("failed to write {}", path))?;
+            OutputFormat::PrusaSlicerMulti => {
+                render_progress(CliProgressEvent::OutputWriteStarted {
+                    path: &single_file_output_path,
+                })?;
+                plater_core::write_multibed_3mf(
+                    &single_file_output_path,
+                    &result.parts,
+                    &result.plates,
+                    printer_bed,
+                )
+                .with_context(|| format!("failed to write {}", single_file_output_path))?;
+            }
+            OutputFormat::OrcaSlicerMulti => {
+                bail!("orcaslicer multi-plate output is not implemented yet");
             }
         }
 
@@ -168,6 +187,23 @@ pub fn run(args: Args) -> Result<()> {
     })?;
 
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputFormat {
+    PerPlate,
+    PrusaSlicerMulti,
+    OrcaSlicerMulti,
+}
+
+impl OutputFormat {
+    fn from_target(slicer: Slicer, layout: Layout) -> Self {
+        match (slicer, layout) {
+            (_, Layout::PerPlate) => Self::PerPlate,
+            (Slicer::PrusaSlicer, Layout::Multi) => Self::PrusaSlicerMulti,
+            (Slicer::OrcaSlicer, Layout::Multi) => Self::OrcaSlicerMulti,
+        }
+    }
 }
 
 fn read_to_string(path: &Utf8PathBuf) -> Result<String> {

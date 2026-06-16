@@ -1,6 +1,7 @@
 use camino::Utf8PathBuf;
 use plater_cli::config::{
-    CliOverrides, DefaultsConfig, PlacementRotationStepConfig, load_project_config, merge_configs,
+    CliOverrides, DefaultsConfig, Layout, PlacementRotationStepConfig, Slicer, load_project_config,
+    merge_configs,
 };
 
 #[test]
@@ -61,6 +62,7 @@ fn merge_order_is_defaults_global_project_cli() {
         project,
         CliOverrides {
             output_dir: Some(Utf8PathBuf::from("cli-out")),
+            ..CliOverrides::default()
         },
     )
     .unwrap();
@@ -76,6 +78,75 @@ fn merge_order_is_defaults_global_project_cli() {
         merged.warnings,
         vec!["local printer overrides global profile: mk4"]
     );
+}
+
+#[test]
+fn output_targeting_uses_global_project_cli_merge_order() {
+    let global = load_project_config(
+        r#"
+        [defaults]
+        slicer = "orcaslicer"
+        layout = "per-plate"
+        "#,
+    )
+    .unwrap();
+
+    let project = load_project_config(
+        r#"
+        [defaults]
+        slicer = "prusaslicer"
+        layout = "multi"
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(
+        Some(global),
+        project,
+        CliOverrides {
+            layout: Some(Layout::PerPlate),
+            ..CliOverrides::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(merged.defaults.slicer, Slicer::PrusaSlicer);
+    assert_eq!(merged.defaults.layout, Layout::PerPlate);
+}
+
+#[test]
+fn global_output_targeting_is_honored_when_project_and_cli_are_unset() {
+    let global = load_project_config(
+        r#"
+        [defaults]
+        slicer = "orcaslicer"
+        layout = "per-plate"
+        "#,
+    )
+    .unwrap();
+    let project = load_project_config("").unwrap();
+
+    let merged = merge_configs(Some(global), project, CliOverrides::default()).unwrap();
+
+    assert_eq!(merged.defaults.slicer, Slicer::OrcaSlicer);
+    assert_eq!(merged.defaults.layout, Layout::PerPlate);
+}
+
+#[test]
+fn slicer_and_layout_are_defaults_only() {
+    let error = load_project_config(
+        r#"
+        [[sets]]
+        name = "brackets"
+        printer = "mk4"
+        slicer = "prusaslicer"
+        layout = "multi"
+        source = { type = "directories", directories = ["./input"] }
+        "#,
+    )
+    .unwrap_err();
+
+    assert!(format!("{error:#}").contains("slicer"));
 }
 
 #[test]
@@ -191,6 +262,8 @@ fn built_in_defaults_match_v0_1_spec() {
 
     assert_eq!(defaults.output_dir, Utf8PathBuf::from("output"));
     assert_eq!(defaults.spacing, 2.0);
+    assert_eq!(defaults.slicer, Slicer::PrusaSlicer);
+    assert_eq!(defaults.layout, Layout::Multi);
     assert_eq!(
         defaults.placement_rotation_step_degrees,
         PlacementRotationStepConfig::Ninety

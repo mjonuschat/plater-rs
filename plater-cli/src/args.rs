@@ -1,14 +1,7 @@
 use camino::Utf8PathBuf;
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 
-/// Output layout selected for generated 3MF files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum OutputMode {
-    /// Write one PrusaSlicer multi-bed 3MF project per set.
-    MultiBed,
-    /// Write one compatibility 3MF file per physical plate.
-    PerPlate,
-}
+use crate::config::{Layout, Slicer};
 
 /// Command-line arguments for the `plater-rs` binary.
 #[derive(Debug, Parser)]
@@ -27,9 +20,13 @@ pub struct Args {
     #[arg(long)]
     pub output_dir: Option<Utf8PathBuf>,
 
-    /// Select generated 3MF output layout.
-    #[arg(long, value_enum, default_value_t = OutputMode::MultiBed)]
-    pub output_mode: OutputMode,
+    /// Override the slicer compatibility target for generated 3MF output.
+    #[arg(long, value_enum)]
+    pub slicer: Option<Slicer>,
+
+    /// Override the generated 3MF output layout.
+    #[arg(long, value_enum)]
+    pub layout: Option<Layout>,
 
     /// Resolve config and discovery without loading meshes, packing, or writing output.
     #[arg(long)]

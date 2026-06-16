@@ -19,6 +19,10 @@ compatibility target.
 ## Example
 
 ```toml
+[defaults]
+slicer = "prusaslicer"
+layout = "multi"
+
 [printers.mk4]
 bed = { x = 250, y = 210 }
 
@@ -37,13 +41,14 @@ plater-rs prints.toml
 plater-rs prints.toml --dry-run
 plater-rs prints.toml --set brackets
 plater-rs prints.toml --output-dir output
-plater-rs prints.toml --output-mode per-plate
+plater-rs prints.toml --layout per-plate
+plater-rs prints.toml --slicer prusaslicer --layout multi
 ```
 
 Default generated files use:
 
 ```text
-output/<printer>/<set>/<set>.3mf
+output/<printer>/<set>.3mf
 ```
 
 The compatibility per-plate mode uses:
@@ -51,5 +56,8 @@ The compatibility per-plate mode uses:
 ```text
 output/<printer>/<set>/plate_001.3mf
 ```
+
+`slicer = "orcaslicer"` is accepted for per-plate output. OrcaSlicer multi-plate
+output is not implemented yet.
 
 plater-rs does not slice, upload, or integrate with slicer UIs.
