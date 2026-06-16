@@ -6,7 +6,6 @@ use crate::{Mesh, ModelTransform, PackError, Point3, Triangle};
 /// origin, then Z normalization so the transformed minimum Z sits on the bed
 /// plane. X/Y are intentionally not normalized because the placement and writer
 /// already compensate for arbitrary XY footprint minima.
-#[allow(dead_code)]
 pub(crate) fn apply_model_transform(
     part: &str,
     mesh: &Mesh,

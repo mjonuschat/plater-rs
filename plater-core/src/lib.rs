@@ -23,6 +23,8 @@ pub use nest::{nest_parts, nest_parts_with_progress};
 pub use output::{write_multibed_3mf, write_plate_3mf};
 pub use progress::PackProgress;
 
+use crate::transform::apply_model_transform;
+
 /// Runs the v0.1 core packing pipeline for one resolved set.
 pub fn pack(request: PackRequest) -> Result<PackResult, PackError> {
     pack_with_progress(request, &|_| {})
@@ -40,7 +42,8 @@ pub fn pack_with_progress(
 
     for (resolved_index, resolved) in request.parts.into_iter().enumerate() {
         let PartSource::Path(path) = &resolved.source;
-        let mesh = load_stl_mesh(path)?;
+        let source_mesh = load_stl_mesh(path)?;
+        let mesh = apply_model_transform(&resolved.display_name, &source_mesh, resolved.transform)?;
         let footprint = extract_footprint(&resolved.display_name, &mesh)?;
         warnings.extend(footprint.warnings);
 

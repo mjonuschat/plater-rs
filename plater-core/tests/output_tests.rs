@@ -1,5 +1,7 @@
 use std::io::Read;
 
+mod fixtures;
+
 use geo::{Coord, LineString, MultiPolygon, Polygon};
 use plater_core::{
     BedSize, Footprint, Mesh, ModelTransform, PackError, PackablePart, PartSource, Placement,
@@ -84,6 +86,38 @@ fn read_zip_entry(path: &camino::Utf8Path, name: &str) -> String {
         .read_to_string(&mut content)
         .unwrap();
     content
+}
+
+fn model_vertices(model: &str) -> Vec<(f64, f64, f64)> {
+    model
+        .lines()
+        .filter(|line| line.trim_start().starts_with("<vertex "))
+        .map(|line| {
+            (
+                xml_attr(line, "x").parse::<f64>().unwrap(),
+                xml_attr(line, "y").parse::<f64>().unwrap(),
+                xml_attr(line, "z").parse::<f64>().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn xml_attr<'a>(line: &'a str, name: &str) -> &'a str {
+    let needle = format!("{name}=\"");
+    let start = line.find(&needle).unwrap() + needle.len();
+    let rest = &line[start..];
+    &rest[..rest.find('"').unwrap()]
+}
+
+fn assert_contains_vertex(vertices: &[(f64, f64, f64)], expected: (f64, f64, f64)) {
+    assert!(
+        vertices.iter().any(|actual| {
+            (actual.0 - expected.0).abs() < 0.000_1
+                && (actual.1 - expected.1).abs() < 0.000_1
+                && (actual.2 - expected.2).abs() < 0.000_1
+        }),
+        "missing vertex near {expected:?}; vertices={vertices:?}"
+    );
 }
 
 #[test]
@@ -343,4 +377,45 @@ fn output_collision_is_hard_error() {
     .unwrap_err();
 
     assert!(matches!(error, PackError::OutputExists { .. }));
+}
+
+#[test]
+fn writer_outputs_baked_model_transform_and_keeps_placement_transform_cardinal() {
+    use plater_core::{PackRequest, PlacementRotationStep, PrinterProfile, ResolvedPart, pack};
+
+    let temp = tempdir().unwrap();
+    let source = camino::Utf8PathBuf::from_path_buf(temp.path().join("rect.stl")).unwrap();
+    fixtures::write_ascii_rect_stl(&source, 20.0, 10.0, 5.0);
+
+    let result = pack(PackRequest {
+        set_name: "brackets".to_owned(),
+        printer: PrinterProfile {
+            name: "mk4".to_owned(),
+            bed: BedSize { x: 25.0, y: 25.0 },
+        },
+        spacing: 0.0,
+        rotation_step: PlacementRotationStep::None,
+        parts: vec![ResolvedPart {
+            display_name: "rect".to_owned(),
+            source: PartSource::Path(source),
+            quantity: 1,
+            transform: ModelTransform {
+                model_rotation_degrees: 90,
+                scale_percent: 50,
+            },
+        }],
+    })
+    .unwrap();
+    let output = camino::Utf8PathBuf::from_path_buf(temp.path().join("plate_001.3mf")).unwrap();
+
+    write_plate_3mf(&output, &result.parts, &result.plates[0]).unwrap();
+
+    let model = read_zip_entry(&output, "3D/3dmodel.model");
+    assert_eq!(model.matches("<mesh>").count(), 1);
+    assert!(model.contains("name=\"rect\""));
+    let vertices = model_vertices(&model);
+    assert_contains_vertex(&vertices, (0.0, 0.0, 0.0));
+    assert_contains_vertex(&vertices, (0.0, 10.0, 0.0));
+    assert_contains_vertex(&vertices, (-5.0, 10.0, 0.0));
+    assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 "));
 }
