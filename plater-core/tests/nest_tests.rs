@@ -21,10 +21,20 @@ fn rect_poly(x: f64, y: f64, width: f64, height: f64) -> Polygon<f64> {
 }
 
 fn rect_part(name: &str, width: f64, height: f64) -> PackablePart {
-    part(
+    part_with_tolerance(
         name,
         MultiPolygon(vec![rect_poly(0.0, 0.0, width, height)]),
         width * height,
+        0.0,
+    )
+}
+
+fn simplified_rect_part(name: &str, width: f64, height: f64, tolerance: f64) -> PackablePart {
+    part_with_tolerance(
+        name,
+        MultiPolygon(vec![rect_poly(0.0, 0.0, width, height)]),
+        width * height,
+        tolerance,
     )
 }
 
@@ -69,6 +79,15 @@ fn multi_island_part(name: &str) -> PackablePart {
 }
 
 fn part(name: &str, occupied: MultiPolygon<f64>, area: f64) -> PackablePart {
+    part_with_tolerance(name, occupied, area, 0.0)
+}
+
+fn part_with_tolerance(
+    name: &str,
+    occupied: MultiPolygon<f64>,
+    area: f64,
+    simplification_tolerance: f64,
+) -> PackablePart {
     let island_count = occupied.0.len();
     PackablePart {
         display_name: name.to_owned(),
@@ -79,6 +98,7 @@ fn part(name: &str, occupied: MultiPolygon<f64>, area: f64) -> PackablePart {
             area,
             island_count,
             canonical_fingerprint: name.to_owned(),
+            simplification_tolerance,
         },
     }
 }
@@ -180,6 +200,25 @@ fn packer_rejects_exact_contact_by_opening_second_plate() {
 
     let plates = nest_parts(
         &printer(20.0, 10.2),
+        0.0,
+        PlacementRotationStep::None,
+        &parts,
+        &[0, 1],
+    )
+    .unwrap();
+
+    assert_eq!(plates.len(), 2);
+}
+
+#[test]
+fn packer_inflates_clearance_for_simplified_footprints() {
+    let parts = vec![
+        simplified_rect_part("a", 10.0, 10.0, 0.1),
+        simplified_rect_part("b", 10.0, 10.0, 0.1),
+    ];
+
+    let plates = nest_parts(
+        &printer(20.3, 11.0),
         0.0,
         PlacementRotationStep::None,
         &parts,

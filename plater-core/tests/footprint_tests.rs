@@ -1,5 +1,7 @@
-use geo::{Coord, LineString, MultiPolygon, Polygon};
-use plater_core::{Mesh, PackWarning, Point3, Triangle, extract_footprint};
+use geo::{Coord, Distance, Euclidean, LineString, MultiPolygon, Point, Polygon};
+use plater_core::{
+    FOOTPRINT_SIMPLIFICATION_TOLERANCE, Mesh, PackWarning, Point3, Triangle, extract_footprint,
+};
 
 fn tri(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> Triangle {
     Triangle {
@@ -21,6 +23,58 @@ fn tri(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> Triangle {
             },
         ],
     }
+}
+
+fn triangulated_wobbly_rectangle(width: f32, height: f32, segments_per_side: usize) -> Mesh {
+    let mut boundary = Vec::new();
+    boundary.push((0.0, 0.0));
+    for index in 1..segments_per_side {
+        let x = width * index as f32 / segments_per_side as f32;
+        boundary.push((x, perpendicular_noise(index)));
+    }
+    boundary.push((width, 0.0));
+    for index in 1..segments_per_side {
+        let y = height * index as f32 / segments_per_side as f32;
+        boundary.push((width + perpendicular_noise(index), y));
+    }
+    boundary.push((width, height));
+    for index in (1..segments_per_side).rev() {
+        let x = width * index as f32 / segments_per_side as f32;
+        boundary.push((x, height + perpendicular_noise(index)));
+    }
+    boundary.push((0.0, height));
+    for index in (1..segments_per_side).rev() {
+        let y = height * index as f32 / segments_per_side as f32;
+        boundary.push((perpendicular_noise(index), y));
+    }
+
+    let center = (width / 2.0, height / 2.0);
+    let triangles = boundary
+        .iter()
+        .zip(boundary.iter().cycle().skip(1))
+        .take(boundary.len())
+        .map(|(left, right)| tri(center, *left, *right))
+        .collect();
+    Mesh { triangles }
+}
+
+fn perpendicular_noise(index: usize) -> f32 {
+    if index.is_multiple_of(2) { 0.03 } else { -0.03 }
+}
+
+fn footprint_vertex_count(shape: &MultiPolygon<f64>) -> usize {
+    shape
+        .0
+        .iter()
+        .map(|polygon| {
+            polygon.exterior().0.len()
+                + polygon
+                    .interiors()
+                    .iter()
+                    .map(|ring| ring.0.len())
+                    .sum::<usize>()
+        })
+        .sum()
 }
 
 #[test]
@@ -53,6 +107,33 @@ fn projected_triangle_winding_does_not_change_occupied_area() {
     assert!(result.warnings.is_empty());
     assert_eq!(result.footprint.island_count, 1);
     assert!((result.footprint.area - 100.0).abs() < 0.001);
+}
+
+#[test]
+fn extraction_simplifies_subdivided_footprint_with_directed_tolerance_bound() {
+    let mesh = triangulated_wobbly_rectangle(40.0, 20.0, 80);
+
+    let result = extract_footprint("subdivided", &mesh).unwrap();
+
+    assert_eq!(
+        result.footprint.simplification_tolerance,
+        FOOTPRINT_SIMPLIFICATION_TOLERANCE
+    );
+    assert!(
+        footprint_vertex_count(&result.footprint.occupied) < 40,
+        "simplified footprint still has {} vertices",
+        footprint_vertex_count(&result.footprint.occupied)
+    );
+    for triangle in &mesh.triangles {
+        for vertex in triangle.vertices {
+            let point = Point::new(vertex.x as f64, vertex.y as f64);
+            let distance = Euclidean.distance(&point, &result.footprint.occupied);
+            assert!(
+                distance <= FOOTPRINT_SIMPLIFICATION_TOLERANCE + 0.000_001,
+                "vertex {vertex:?} is {distance}mm from simplified footprint",
+            );
+        }
+    }
 }
 
 #[test]

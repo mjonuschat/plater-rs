@@ -45,6 +45,7 @@ impl Ord for Candidate {
 struct PlacedShape {
     footprint: MultiPolygon<f64>,
     placement: Placement,
+    simplification_tolerance: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +53,7 @@ struct IndexedPlacedShape {
     footprint: MultiPolygon<f64>,
     bounds: Rect<f64>,
     aabb_is_exact: bool,
+    simplification_tolerance: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -157,11 +159,18 @@ fn best_placement_on_plate(
     let placed_shapes = placed_shapes(plate, parts);
     let indexed_placed = index_placed_shapes(&placed_shapes);
     let candidate_shape = &parts[part_index].footprint.occupied;
+    let candidate_tolerance = parts[part_index].footprint.simplification_tolerance;
     let mut best: Option<(Placement, Rect<f64>)> = None;
 
     for angle_degrees in rotation_step.angles() {
-        let candidates =
-            generate_candidates(bed, spacing, &placed_shapes, candidate_shape, angle_degrees);
+        let candidates = generate_candidates(
+            bed,
+            spacing,
+            &placed_shapes,
+            candidate_shape,
+            candidate_tolerance,
+            angle_degrees,
+        );
         for candidate in candidates {
             let placement = Placement {
                 part_index,
@@ -177,13 +186,23 @@ fn best_placement_on_plate(
                 continue;
             }
 
-            let feasible = match aabb_prefilter(bed, spacing, &indexed_placed, transformed, bounds)
-            {
+            let feasible = match aabb_prefilter(
+                bed,
+                spacing,
+                candidate_tolerance,
+                &indexed_placed,
+                transformed,
+                bounds,
+            ) {
                 AabbPrefilter::Reject => false,
                 AabbPrefilter::Clear(_) => true,
-                AabbPrefilter::NeedsExact(transformed) => {
-                    exact_feasible_transformed(bed, spacing, &indexed_placed, &transformed)
-                }
+                AabbPrefilter::NeedsExact(transformed) => exact_feasible_transformed(
+                    bed,
+                    spacing,
+                    candidate_tolerance,
+                    &indexed_placed,
+                    &transformed,
+                ),
             };
             if !feasible {
                 continue;
@@ -219,6 +238,9 @@ fn placed_shapes(plate: &Plate, parts: &[PackablePart]) -> Vec<PlacedShape> {
         .map(|placement| PlacedShape {
             footprint: parts[placement.part_index].footprint.occupied.clone(),
             placement: *placement,
+            simplification_tolerance: parts[placement.part_index]
+                .footprint
+                .simplification_tolerance,
         })
         .collect()
 }
@@ -248,6 +270,7 @@ fn index_placed_shapes(placed: &[PlacedShape]) -> Vec<IndexedPlacedShape> {
                 footprint,
                 bounds,
                 aabb_is_exact,
+                simplification_tolerance: placed.simplification_tolerance,
             })
         })
         .collect()
@@ -256,23 +279,36 @@ fn index_placed_shapes(placed: &[PlacedShape]) -> Vec<IndexedPlacedShape> {
 fn aabb_prefilter(
     bed: Bed,
     spacing: f64,
+    candidate_tolerance: f64,
     placed: &[IndexedPlacedShape],
     transformed: MultiPolygon<f64>,
     candidate_bounds: Rect<f64>,
 ) -> AabbPrefilter {
-    let clearance = required_clearance(spacing);
-    if !inside_bed_with_clearance(bed, &transformed, clearance) {
+    let bed_clearance = required_bed_clearance(spacing, candidate_tolerance);
+    if !inside_bed_with_clearance(bed, &transformed, bed_clearance) {
         return AabbPrefilter::Reject;
     }
 
     let overlapping: Vec<&IndexedPlacedShape> = placed
         .iter()
-        .filter(|existing| !aabb_clear(candidate_bounds, existing.bounds, clearance))
+        .filter(|existing| {
+            let clearance = required_item_clearance(
+                spacing,
+                candidate_tolerance,
+                existing.simplification_tolerance,
+            );
+            !aabb_clear(candidate_bounds, existing.bounds, clearance)
+        })
         .collect();
     let candidate_aabb_is_exact = footprint_matches_bounds(&transformed, candidate_bounds);
     if overlapping.is_empty()
         || (candidate_aabb_is_exact
             && overlapping.iter().all(|existing| {
+                let clearance = required_item_clearance(
+                    spacing,
+                    candidate_tolerance,
+                    existing.simplification_tolerance,
+                );
                 existing.aabb_is_exact
                     && rectangle_distance(candidate_bounds, existing.bounds) > clearance
             }))
@@ -280,6 +316,11 @@ fn aabb_prefilter(
         AabbPrefilter::Clear(transformed)
     } else if candidate_aabb_is_exact
         && overlapping.iter().any(|existing| {
+            let clearance = required_item_clearance(
+                spacing,
+                candidate_tolerance,
+                existing.simplification_tolerance,
+            );
             existing.aabb_is_exact
                 && rectangle_distance(candidate_bounds, existing.bounds) <= clearance
         })
@@ -321,10 +362,11 @@ fn generate_candidates(
     spacing: f64,
     placed: &[PlacedShape],
     candidate: &MultiPolygon<f64>,
+    candidate_tolerance: f64,
     angle_degrees: u16,
 ) -> Vec<Candidate> {
-    let clearance = required_clearance(spacing);
-    let seed_clearance = clearance + CANDIDATE_QUANTIZATION_STEP;
+    let bed_seed_clearance =
+        required_bed_clearance(spacing, candidate_tolerance) + CANDIDATE_QUANTIZATION_STEP;
     let Some(candidate_bounds) = transform(
         candidate,
         Placement {
@@ -339,12 +381,12 @@ fn generate_candidates(
     };
 
     let bed_xs = [
-        seed_clearance - candidate_bounds.min().x,
-        bed.width - seed_clearance - candidate_bounds.max().x,
+        bed_seed_clearance - candidate_bounds.min().x,
+        bed.width - bed_seed_clearance - candidate_bounds.max().x,
     ];
     let bed_ys = [
-        seed_clearance - candidate_bounds.min().y,
-        bed.height - seed_clearance - candidate_bounds.max().y,
+        bed_seed_clearance - candidate_bounds.min().y,
+        bed.height - bed_seed_clearance - candidate_bounds.max().y,
     ];
 
     let mut candidates = Vec::new();
@@ -356,16 +398,21 @@ fn generate_candidates(
 
     for placed_shape in placed {
         let placed = transform(&placed_shape.footprint, placed_shape.placement);
+        let item_seed_clearance = required_item_clearance(
+            spacing,
+            candidate_tolerance,
+            placed_shape.simplification_tolerance,
+        ) + CANDIDATE_QUANTIZATION_STEP;
         for anchor in ring_anchors(&placed) {
             let mut anchor_xs = Vec::with_capacity(4);
             for corner_x in [candidate_bounds.min().x, candidate_bounds.max().x] {
-                anchor_xs.push(anchor.x - corner_x - seed_clearance);
-                anchor_xs.push(anchor.x - corner_x + seed_clearance);
+                anchor_xs.push(anchor.x - corner_x - item_seed_clearance);
+                anchor_xs.push(anchor.x - corner_x + item_seed_clearance);
             }
             let mut anchor_ys = Vec::with_capacity(4);
             for corner_y in [candidate_bounds.min().y, candidate_bounds.max().y] {
-                anchor_ys.push(anchor.y - corner_y - seed_clearance);
-                anchor_ys.push(anchor.y - corner_y + seed_clearance);
+                anchor_ys.push(anchor.y - corner_y - item_seed_clearance);
+                anchor_ys.push(anchor.y - corner_y + item_seed_clearance);
             }
 
             for x in &anchor_xs {
@@ -409,6 +456,7 @@ fn push_candidate(candidates: &mut Vec<Candidate>, bed: Bed, x: f64, y: f64, ang
 fn exact_feasible_transformed(
     bed: Bed,
     spacing: f64,
+    candidate_tolerance: f64,
     placed: &[IndexedPlacedShape],
     transformed: &MultiPolygon<f64>,
 ) -> bool {
@@ -416,8 +464,8 @@ fn exact_feasible_transformed(
         return false;
     }
 
-    let clearance = required_clearance(spacing);
-    if !inside_bed_with_clearance(bed, transformed, clearance) {
+    let bed_clearance = required_bed_clearance(spacing, candidate_tolerance);
+    if !inside_bed_with_clearance(bed, transformed, bed_clearance) {
         return false;
     }
     let Some(candidate_bounds) = transformed.bounding_rect() else {
@@ -426,8 +474,22 @@ fn exact_feasible_transformed(
 
     placed
         .iter()
-        .filter(|existing| !aabb_clear(candidate_bounds, existing.bounds, clearance))
-        .all(|existing| clear_of(transformed, &existing.footprint, clearance))
+        .filter(|existing| {
+            let clearance = required_item_clearance(
+                spacing,
+                candidate_tolerance,
+                existing.simplification_tolerance,
+            );
+            !aabb_clear(candidate_bounds, existing.bounds, clearance)
+        })
+        .all(|existing| {
+            let clearance = required_item_clearance(
+                spacing,
+                candidate_tolerance,
+                existing.simplification_tolerance,
+            );
+            clear_of(transformed, &existing.footprint, clearance)
+        })
 }
 
 fn clear_of(left: &MultiPolygon<f64>, right: &MultiPolygon<f64>, clearance: f64) -> bool {
@@ -584,6 +646,18 @@ fn translate_ring(ring: &LineString<f64>, dx: f64, dy: f64) -> LineString<f64> {
     )
 }
 
+fn required_bed_clearance(spacing: f64, simplification_tolerance: f64) -> f64 {
+    required_clearance(spacing) + simplification_tolerance
+}
+
+fn required_item_clearance(
+    spacing: f64,
+    left_simplification_tolerance: f64,
+    right_simplification_tolerance: f64,
+) -> f64 {
+    required_clearance(spacing) + left_simplification_tolerance + right_simplification_tolerance
+}
+
 fn required_clearance(spacing: f64) -> f64 {
     spacing + GEOMETRY_CLEARANCE_EPSILON
 }
@@ -611,6 +685,7 @@ mod tests {
                 y: 20.0,
                 rotation_degrees: 0,
             },
+            simplification_tolerance: 0.0,
         };
         let candidate = subdivided_rectangle(10.0, 10.0, 1);
         let anchor_count = ring_anchors(&transform(&placed.footprint, placed.placement)).len();
@@ -623,6 +698,7 @@ mod tests {
             0.0,
             &[placed],
             &candidate,
+            0.0,
             0,
         );
 

@@ -1,6 +1,6 @@
 use geo::algorithm::unary_union;
 use geo::algorithm::winding_order::WindingOrder;
-use geo::{Area, Coord, LineString, MultiPolygon, Polygon, Winding};
+use geo::{Area, Coord, LineString, MultiPolygon, Polygon, Simplify, Validation, Winding};
 
 use crate::{Footprint, Mesh, PackError, PackWarning, Triangle};
 
@@ -8,6 +8,8 @@ use crate::{Footprint, Mesh, PackError, PackWarning, Triangle};
 pub const GEOMETRY_CLEARANCE_EPSILON: f64 = 0.001;
 /// Candidate coordinate quantization used for deterministic sorting and deduplication.
 pub const CANDIDATE_QUANTIZATION_STEP: f64 = GEOMETRY_CLEARANCE_EPSILON / 4.0;
+/// RDP simplification tolerance in millimeters for extracted footprints.
+pub const FOOTPRINT_SIMPLIFICATION_TOLERANCE: f64 = 0.1;
 
 const PROJECTED_AREA_EPSILON: f64 = 0.000_001;
 
@@ -22,19 +24,21 @@ pub struct FootprintResult {
 
 /// Extracts a topology-preserving XY occupied region from a loaded mesh.
 pub fn extract_footprint(part_name: &str, mesh: &Mesh) -> Result<FootprintResult, PackError> {
-    let occupied = projected_triangle_union(&mesh.triangles);
-    if occupied.0.is_empty() {
+    let original_occupied = projected_triangle_union(&mesh.triangles);
+    if original_occupied.0.is_empty() {
         return Err(PackError::EmptyFootprint {
             part: part_name.to_owned(),
         });
     }
 
-    let area = occupied.unsigned_area();
+    let area = original_occupied.unsigned_area();
     if area <= PROJECTED_AREA_EPSILON {
         return Err(PackError::EmptyFootprint {
             part: part_name.to_owned(),
         });
     }
+
+    let (occupied, simplification_tolerance) = simplify_occupied(&original_occupied);
 
     let mut warnings = Vec::new();
     if occupied.0.len() > 1 {
@@ -49,9 +53,54 @@ pub fn extract_footprint(part_name: &str, mesh: &Mesh) -> Result<FootprintResult
             island_count: occupied.0.len(),
             occupied,
             area,
+            simplification_tolerance,
         },
         warnings,
     })
+}
+
+fn simplify_occupied(occupied: &MultiPolygon<f64>) -> (MultiPolygon<f64>, f64) {
+    if FOOTPRINT_SIMPLIFICATION_TOLERANCE <= 0.0 {
+        return (occupied.clone(), 0.0);
+    }
+
+    let mut simplified = occupied.simplify(FOOTPRINT_SIMPLIFICATION_TOLERANCE);
+    normalize_multipolygon_winding(&mut simplified);
+
+    if &simplified == occupied {
+        return (occupied.clone(), 0.0);
+    }
+
+    if simplified.0.is_empty()
+        || !simplified.is_valid()
+        || !topology_counts_match(occupied, &simplified)
+        || simplified.unsigned_area() <= PROJECTED_AREA_EPSILON
+    {
+        (occupied.clone(), 0.0)
+    } else {
+        (simplified, FOOTPRINT_SIMPLIFICATION_TOLERANCE)
+    }
+}
+
+fn topology_counts_match(left: &MultiPolygon<f64>, right: &MultiPolygon<f64>) -> bool {
+    left.0.len() == right.0.len()
+        && left
+            .0
+            .iter()
+            .zip(&right.0)
+            .all(|(left, right)| left.interiors().len() == right.interiors().len())
+}
+
+fn normalize_multipolygon_winding(shape: &mut MultiPolygon<f64>) {
+    for polygon in &mut shape.0 {
+        polygon
+            .exterior_mut(|exterior| exterior.make_winding_order(WindingOrder::CounterClockwise));
+        polygon.interiors_mut(|interiors| {
+            for interior in interiors {
+                interior.make_winding_order(WindingOrder::Clockwise);
+            }
+        });
+    }
 }
 
 fn projected_triangle_union(triangles: &[Triangle]) -> MultiPolygon<f64> {

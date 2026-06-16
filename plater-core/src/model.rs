@@ -142,6 +142,8 @@ pub struct Footprint {
     pub island_count: usize,
     /// Stable normalized geometry fingerprint for deterministic checks.
     pub canonical_fingerprint: String,
+    /// Directed simplification error budget in millimeters for clearance inflation.
+    pub simplification_tolerance: f64,
 }
 
 /// Part with loaded mesh and extracted footprint ready for placement.

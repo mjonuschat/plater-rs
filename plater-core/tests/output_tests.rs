@@ -70,6 +70,7 @@ fn footprint(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Footprint {
         area: (max_x - min_x) * (max_y - min_y),
         island_count: 1,
         canonical_fingerprint: format!("{min_x:.4},{min_y:.4},{max_x:.4},{max_y:.4}"),
+        simplification_tolerance: 0.0,
     }
 }
 

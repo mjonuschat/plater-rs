@@ -81,6 +81,7 @@ fn footprint_preserves_topology_metadata() {
         area: 0.0,
         island_count: 0,
         canonical_fingerprint: String::new(),
+        simplification_tolerance: 0.0,
     };
 
     assert_eq!(footprint.island_count, 0);
