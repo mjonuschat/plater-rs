@@ -11,6 +11,8 @@ use crate::{
     PackError, PackProgress, PackablePart, Placement, PlacementRotationStep, Plate, PrinterProfile,
 };
 
+const AREA_CAPACITY_EPSILON: f64 = 0.000_001;
+
 #[derive(Debug, Clone, Copy)]
 struct Bed {
     width: f64,
@@ -101,6 +103,9 @@ pub fn nest_parts_with_progress(
 
         let mut selected = None;
         for plate in &plates {
+            if !plate_has_area_capacity(plate, parts, part_index, bed) {
+                continue;
+            }
             if let Some(placement) =
                 best_placement_on_plate(plate, bed, spacing, rotation_step, parts, part_index)
             {
@@ -662,13 +667,27 @@ fn required_clearance(spacing: f64) -> f64 {
     spacing + GEOMETRY_CLEARANCE_EPSILON
 }
 
+fn plate_has_area_capacity(
+    plate: &Plate,
+    parts: &[PackablePart],
+    part_index: usize,
+    bed: Bed,
+) -> bool {
+    let used = plate_used_area(plate, parts);
+    let next = parts[part_index].footprint.area;
+    used + next <= bed.width * bed.height + AREA_CAPACITY_EPSILON
+}
+
 fn utilization(plate: &Plate, parts: &[PackablePart], printer: &PrinterProfile) -> f64 {
-    let used = plate
+    plate_used_area(plate, parts) / (printer.bed.x * printer.bed.y)
+}
+
+fn plate_used_area(plate: &Plate, parts: &[PackablePart]) -> f64 {
+    plate
         .placements
         .iter()
         .map(|placement| parts[placement.part_index].footprint.area)
-        .sum::<f64>();
-    used / (printer.bed.x * printer.bed.y)
+        .sum::<f64>()
 }
 
 #[cfg(test)]
@@ -739,6 +758,47 @@ mod tests {
             Some((best, best_bounds))
         ));
         assert!(placement_can_improve_best(worse_bounds, worse, None));
+    }
+
+    #[test]
+    fn area_capacity_gate_rejects_only_provably_full_plate() {
+        let parts = vec![
+            part_with_area("placed", 60.0),
+            part_with_area("exact-fill", 40.0),
+            part_with_area("too-much", 40.001),
+        ];
+        let plate = Plate {
+            index: 1,
+            placements: vec![Placement {
+                part_index: 0,
+                x: 0.0,
+                y: 0.0,
+                rotation_degrees: 0,
+            }],
+            utilization: 0.6,
+        };
+        let bed = Bed {
+            width: 10.0,
+            height: 10.0,
+        };
+
+        assert!(plate_has_area_capacity(&plate, &parts, 1, bed));
+        assert!(!plate_has_area_capacity(&plate, &parts, 2, bed));
+    }
+
+    fn part_with_area(name: &str, area: f64) -> PackablePart {
+        PackablePart {
+            display_name: name.to_owned(),
+            source: crate::PartSource::Path(format!("{name}.stl").into()),
+            mesh: crate::Mesh { triangles: vec![] },
+            footprint: crate::Footprint {
+                occupied: MultiPolygon(vec![]),
+                area,
+                island_count: 0,
+                canonical_fingerprint: name.to_owned(),
+                simplification_tolerance: 0.0,
+            },
+        }
     }
 
     fn subdivided_rectangle(
