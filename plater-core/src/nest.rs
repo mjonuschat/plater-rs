@@ -60,11 +60,11 @@ struct IndexedPlacedShape {
     simplification_tolerance: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum AabbPrefilter {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoundsPrefilter {
     Reject,
-    Clear(MultiPolygon<f64>),
-    NeedsExact(MultiPolygon<f64>),
+    Clear,
+    NeedsExact,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -286,17 +286,8 @@ struct CandidateStamp {
 }
 
 impl CandidateStamp {
-    fn new(shape: &MultiPolygon<f64>, angle_degrees: u16, cell_size: f64) -> Option<Self> {
-        let transformed = transform(
-            shape,
-            Placement {
-                part_index: 0,
-                x: 0.0,
-                y: 0.0,
-                rotation_degrees: angle_degrees,
-            },
-        );
-        let bounds = transformed.bounding_rect()?;
+    fn from_normalized(shape: &MultiPolygon<f64>, cell_size: f64) -> Option<Self> {
+        let bounds = shape.bounding_rect()?;
         let min_col = (bounds.min().x / cell_size).floor().max(0.0) as usize;
         let max_col = (bounds.max().x / cell_size).ceil().max(0.0) as usize;
         let min_row = (bounds.min().y / cell_size).floor().max(0.0) as usize;
@@ -308,7 +299,7 @@ impl CandidateStamp {
                     (col as f64 + 0.5) * cell_size,
                     (row as f64 + 0.5) * cell_size,
                 );
-                if transformed.contains(&point) {
+                if shape.contains(&point) {
                     points.push(Coord {
                         x: point.x(),
                         y: point.y(),
@@ -317,6 +308,51 @@ impl CandidateStamp {
             }
         }
         Some(Self { points })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CandidateProfile {
+    width: f64,
+    height: f64,
+    aabb_is_exact: bool,
+    stamp: Option<CandidateStamp>,
+}
+
+impl CandidateProfile {
+    fn new(
+        shape: &MultiPolygon<f64>,
+        angle_degrees: u16,
+        stamp_cell_size: Option<f64>,
+    ) -> Option<Self> {
+        let normalized = transform(
+            shape,
+            Placement {
+                part_index: 0,
+                x: 0.0,
+                y: 0.0,
+                rotation_degrees: angle_degrees,
+            },
+        );
+        let bounds = normalized.bounding_rect()?;
+        let stamp = stamp_cell_size
+            .and_then(|cell_size| CandidateStamp::from_normalized(&normalized, cell_size));
+        Some(Self {
+            width: bounds.max().x - bounds.min().x,
+            height: bounds.max().y - bounds.min().y,
+            aabb_is_exact: footprint_matches_bounds(&normalized, bounds),
+            stamp,
+        })
+    }
+
+    fn bounds_at(&self, x: f64, y: f64) -> Rect<f64> {
+        Rect::new(
+            Coord { x, y },
+            Coord {
+                x: x + self.width,
+                y: y + self.height,
+            },
+        )
     }
 }
 
@@ -382,8 +418,9 @@ fn nest_parts_with_progress_options(
     let mut plates: Vec<Plate> = Vec::new();
     let mut plate_caches: Vec<PlateCache> = Vec::new();
     for (instance_index, part_index) in ordered.into_iter().enumerate() {
+        let current = instance_index + 1;
         progress(PackProgress::PlacementStarted {
-            current: instance_index + 1,
+            current,
             total: total_instances,
             display_name: parts[part_index].display_name.clone(),
         });
@@ -486,8 +523,13 @@ fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Placement> {
     let mut best: Option<(Placement, Rect<f64>)> = None;
 
     for angle_degrees in rotation_step.angles() {
-        let candidate_stamp = occupancy_grid
-            .and_then(|grid| CandidateStamp::new(candidate_shape, angle_degrees, grid.cell_size));
+        let Some(candidate_profile) = CandidateProfile::new(
+            candidate_shape,
+            angle_degrees,
+            occupancy_grid.map(|grid| grid.cell_size),
+        ) else {
+            continue;
+        };
         let candidates = generate_candidates(
             bed,
             spacing,
@@ -504,46 +546,37 @@ fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Placement> {
                 y: candidate.y,
                 rotation_degrees: candidate.angle_degrees,
             };
-            let transformed = transform(candidate_shape, placement);
-            let Some(bounds) = transformed.bounding_rect() else {
-                continue;
-            };
+            let bounds = candidate_profile.bounds_at(placement.x, placement.y);
             if !placement_can_improve_best(bounds, placement, best) {
                 continue;
             }
 
-            let feasible = match aabb_prefilter(
+            let feasible = match bounds_prefilter(
                 bed,
                 spacing,
                 candidate_tolerance,
                 indexed_placed,
-                transformed,
                 bounds,
+                candidate_profile.aabb_is_exact,
             ) {
-                AabbPrefilter::Reject => false,
-                AabbPrefilter::Clear(_) => true,
-                AabbPrefilter::NeedsExact(transformed) => {
-                    if let (Some(grid), Some(stamp)) = (occupancy_grid, candidate_stamp.as_ref()) {
-                        if grid.fast_reject(stamp, placement.x, placement.y) {
-                            false
-                        } else {
-                            exact_feasible_transformed(
-                                bed,
-                                spacing,
-                                candidate_tolerance,
-                                indexed_placed,
-                                &transformed,
-                            )
-                        }
-                    } else {
-                        exact_feasible_transformed(
-                            bed,
-                            spacing,
-                            candidate_tolerance,
-                            indexed_placed,
-                            &transformed,
-                        )
+                BoundsPrefilter::Reject => false,
+                BoundsPrefilter::Clear => true,
+                BoundsPrefilter::NeedsExact => {
+                    if let (Some(grid), Some(stamp)) =
+                        (occupancy_grid, candidate_profile.stamp.as_ref())
+                        && grid.fast_reject(stamp, placement.x, placement.y)
+                    {
+                        continue;
                     }
+
+                    let transformed = transform(candidate_shape, placement);
+                    exact_feasible_transformed(
+                        bed,
+                        spacing,
+                        candidate_tolerance,
+                        indexed_placed,
+                        &transformed,
+                    )
                 }
             };
             if !feasible {
@@ -625,17 +658,17 @@ fn indexed_placed_shape_from_parts(
     })
 }
 
-fn aabb_prefilter(
+fn bounds_prefilter(
     bed: Bed,
     spacing: f64,
     candidate_tolerance: f64,
     placed: &[IndexedPlacedShape],
-    transformed: MultiPolygon<f64>,
     candidate_bounds: Rect<f64>,
-) -> AabbPrefilter {
+    candidate_aabb_is_exact: bool,
+) -> BoundsPrefilter {
     let bed_clearance = required_bed_clearance(spacing, candidate_tolerance);
-    if !inside_bed_with_clearance(bed, &transformed, bed_clearance) {
-        return AabbPrefilter::Reject;
+    if !bounds_inside_bed_with_clearance(bed, candidate_bounds, bed_clearance) {
+        return BoundsPrefilter::Reject;
     }
 
     let overlapping: Vec<&IndexedPlacedShape> = placed
@@ -649,7 +682,6 @@ fn aabb_prefilter(
             !aabb_clear(candidate_bounds, existing.bounds, clearance)
         })
         .collect();
-    let candidate_aabb_is_exact = footprint_matches_bounds(&transformed, candidate_bounds);
     if overlapping.is_empty()
         || (candidate_aabb_is_exact
             && overlapping.iter().all(|existing| {
@@ -662,7 +694,7 @@ fn aabb_prefilter(
                     && rectangle_distance(candidate_bounds, existing.bounds) > clearance
             }))
     {
-        AabbPrefilter::Clear(transformed)
+        BoundsPrefilter::Clear
     } else if candidate_aabb_is_exact
         && overlapping.iter().any(|existing| {
             let clearance = required_item_clearance(
@@ -674,10 +706,17 @@ fn aabb_prefilter(
                 && rectangle_distance(candidate_bounds, existing.bounds) <= clearance
         })
     {
-        AabbPrefilter::Reject
+        BoundsPrefilter::Reject
     } else {
-        AabbPrefilter::NeedsExact(transformed)
+        BoundsPrefilter::NeedsExact
     }
+}
+
+fn bounds_inside_bed_with_clearance(bed: Bed, bounds: Rect<f64>, clearance: f64) -> bool {
+    bounds.min().x > clearance
+        && bounds.min().y > clearance
+        && bounds.max().x < bed.width - clearance
+        && bounds.max().y < bed.height - clearance
 }
 
 fn aabb_clear(left: Rect<f64>, right: Rect<f64>, clearance: f64) -> bool {
@@ -1037,6 +1076,7 @@ fn plate_used_area(plate: &Plate, parts: &[PackablePart]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use geo::Area;
 
     #[test]
     fn candidate_generation_scales_linearly_with_anchor_count() {
@@ -1148,9 +1188,10 @@ mod tests {
             0.0,
             &[placed],
         );
-        let stamp = CandidateStamp::new(&candidate, 0, 1.0).unwrap();
+        let profile = CandidateProfile::new(&candidate, 0, Some(1.0)).unwrap();
+        let stamp = profile.stamp.as_ref().unwrap();
 
-        assert!(cache.fast_reject(&stamp, 5.0, 5.0));
+        assert!(cache.fast_reject(stamp, 5.0, 5.0));
     }
 
     #[test]
@@ -1171,9 +1212,10 @@ mod tests {
             0.0,
             &[placed],
         );
-        let stamp = CandidateStamp::new(&candidate, 0, 1.0).unwrap();
+        let profile = CandidateProfile::new(&candidate, 0, Some(1.0)).unwrap();
+        let stamp = profile.stamp.as_ref().unwrap();
 
-        assert!(!cache.fast_reject(&stamp, 20.5, 0.0));
+        assert!(!cache.fast_reject(stamp, 20.5, 0.0));
     }
 
     #[test]
@@ -1232,6 +1274,86 @@ mod tests {
         );
     }
 
+    #[test]
+    fn dense_non_rectangular_pack_result_is_golden_and_exactly_feasible() {
+        let parts = dense_non_rectangular_parts();
+        let printer = PrinterProfile {
+            name: "dense".to_owned(),
+            bed: crate::BedSize { x: 80.0, y: 70.0 },
+        };
+        let instances = [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2];
+        let spacing = 0.5;
+
+        let optimized = nest_parts_with_progress_options(
+            &printer,
+            spacing,
+            PlacementRotationStep::Ninety,
+            &parts,
+            &instances,
+            &|_| {},
+            NestOptions {
+                occupancy_grid: true,
+            },
+        )
+        .unwrap();
+        let exact_path = nest_parts_with_progress_options(
+            &printer,
+            spacing,
+            PlacementRotationStep::Ninety,
+            &parts,
+            &instances,
+            &|_| {},
+            NestOptions {
+                occupancy_grid: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(optimized, exact_path);
+        assert_eq!(
+            placement_snapshot(&optimized),
+            vec![
+                vec![
+                    "0:0.50125:0.50125:0",
+                    "0:23.00250:0.50125:0",
+                    "0:45.50375:0.50125:0",
+                    "1:0.50125:23.00250:0",
+                    "1:41.00250:23.00250:0",
+                    "1:11.00250:29.50375:180",
+                    "1:51.50375:29.50375:180",
+                    "2:31.00250:51.00250:180",
+                    "2:0.50125:52.00500:0",
+                    "2:52.00500:52.00500:0",
+                ],
+                vec!["2:0.50125:0.50125:0", "2:19.00250:0.50125:180"],
+            ],
+        );
+        assert_eq!(total_placements(&optimized), instances.len());
+        assert_exactly_feasible(&optimized, &parts, &printer, spacing);
+    }
+
+    #[test]
+    fn analytic_candidate_bounds_match_transformed_bounds() {
+        let shape = MultiPolygon(vec![rectangle(2.0, 3.0, 10.0, 4.0)]);
+        for angle_degrees in [0, 90, 180, 270] {
+            let profile = CandidateProfile::new(&shape, angle_degrees, None).unwrap();
+            let placement = Placement {
+                part_index: 0,
+                x: 7.25,
+                y: 11.5,
+                rotation_degrees: angle_degrees,
+            };
+            let transformed = transform(&shape, placement);
+            let transformed_bounds = transformed.bounding_rect().unwrap();
+            let analytic_bounds = profile.bounds_at(placement.x, placement.y);
+
+            assert_close(analytic_bounds.min().x, transformed_bounds.min().x);
+            assert_close(analytic_bounds.min().y, transformed_bounds.min().y);
+            assert_close(analytic_bounds.max().x, transformed_bounds.max().x);
+            assert_close(analytic_bounds.max().y, transformed_bounds.max().y);
+        }
+    }
+
     fn part_with_area(name: &str, area: f64) -> PackablePart {
         PackablePart {
             display_name: name.to_owned(),
@@ -1279,6 +1401,110 @@ mod tests {
         }
     }
 
+    fn dense_non_rectangular_parts() -> Vec<PackablePart> {
+        vec![
+            polygon_part(
+                "frame",
+                Polygon::new(
+                    LineString::new(vec![
+                        Coord { x: 0.0, y: 0.0 },
+                        Coord { x: 22.0, y: 0.0 },
+                        Coord { x: 22.0, y: 22.0 },
+                        Coord { x: 0.0, y: 22.0 },
+                        Coord { x: 0.0, y: 0.0 },
+                    ]),
+                    vec![LineString::new(vec![
+                        Coord { x: 7.0, y: 7.0 },
+                        Coord { x: 15.0, y: 7.0 },
+                        Coord { x: 15.0, y: 15.0 },
+                        Coord { x: 7.0, y: 15.0 },
+                        Coord { x: 7.0, y: 7.0 },
+                    ])],
+                ),
+            ),
+            polygon_part(
+                "pocket",
+                Polygon::new(
+                    LineString::new(vec![
+                        Coord { x: 0.0, y: 0.0 },
+                        Coord { x: 26.0, y: 0.0 },
+                        Coord { x: 26.0, y: 6.0 },
+                        Coord { x: 10.0, y: 6.0 },
+                        Coord { x: 10.0, y: 16.0 },
+                        Coord { x: 26.0, y: 16.0 },
+                        Coord { x: 26.0, y: 22.0 },
+                        Coord { x: 0.0, y: 22.0 },
+                        Coord { x: 0.0, y: 0.0 },
+                    ]),
+                    vec![],
+                ),
+            ),
+            polygon_part(
+                "angled",
+                Polygon::new(
+                    LineString::new(vec![
+                        Coord { x: 0.0, y: 0.0 },
+                        Coord { x: 18.0, y: 0.0 },
+                        Coord { x: 20.0, y: 5.0 },
+                        Coord { x: 16.0, y: 13.0 },
+                        Coord { x: 7.0, y: 16.0 },
+                        Coord { x: 0.0, y: 10.0 },
+                        Coord { x: 0.0, y: 0.0 },
+                    ]),
+                    vec![],
+                ),
+            ),
+        ]
+    }
+
+    fn polygon_part(name: &str, polygon: Polygon<f64>) -> PackablePart {
+        let area = polygon.unsigned_area();
+        test_part(name, MultiPolygon(vec![polygon]), area)
+    }
+
+    fn total_placements(plates: &[Plate]) -> usize {
+        plates.iter().map(|plate| plate.placements.len()).sum()
+    }
+
+    fn assert_exactly_feasible(
+        plates: &[Plate],
+        parts: &[PackablePart],
+        printer: &PrinterProfile,
+        spacing: f64,
+    ) {
+        let bed = Bed {
+            width: printer.bed.x,
+            height: printer.bed.y,
+        };
+        for plate in plates {
+            let mut placed: Vec<IndexedPlacedShape> = Vec::new();
+            for placement in &plate.placements {
+                let part = &parts[placement.part_index];
+                let indexed = indexed_placed_shape(part, *placement).unwrap();
+                assert!(
+                    bounds_inside_bed_with_clearance(
+                        bed,
+                        indexed.bounds,
+                        required_bed_clearance(spacing, part.footprint.simplification_tolerance),
+                    ),
+                    "placement {placement:?} is outside the bed",
+                );
+                for existing in &placed {
+                    let clearance = required_item_clearance(
+                        spacing,
+                        part.footprint.simplification_tolerance,
+                        existing.simplification_tolerance,
+                    );
+                    assert!(
+                        clear_of(&indexed.footprint, &existing.footprint, clearance),
+                        "placement {placement:?} violates clearance",
+                    );
+                }
+                placed.push(indexed);
+            }
+        }
+    }
+
     fn placement_signature(plates: &[Plate]) -> Vec<Vec<(usize, f64, f64, u16)>> {
         plates
             .iter()
@@ -1297,6 +1523,34 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    fn placement_snapshot(plates: &[Plate]) -> Vec<Vec<String>> {
+        plates
+            .iter()
+            .map(|plate| {
+                plate
+                    .placements
+                    .iter()
+                    .map(|placement| {
+                        format!(
+                            "{}:{:.5}:{:.5}:{}",
+                            placement.part_index,
+                            placement.x,
+                            placement.y,
+                            placement.rotation_degrees
+                        )
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 0.000_001,
+            "expected {actual} to be close to {expected}",
+        );
     }
 
     fn subdivided_rectangle(
