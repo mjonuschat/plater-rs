@@ -7,6 +7,7 @@ use crate::config::{Layout, Slicer};
 #[derive(Debug, Parser)]
 #[command(name = "plater-rs")]
 #[command(about = "Pack directory-based STL batches into 3MF print plates")]
+#[command(version)]
 pub struct Args {
     /// Project TOML file describing printers and directory-based part sets.
     #[arg(value_name = "PROJECT_CONFIG")]

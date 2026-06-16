@@ -5,6 +5,17 @@ use predicates::prelude::*;
 use tempfile::tempdir;
 
 #[test]
+fn version_flag_prints_package_version() {
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(env!("CARGO_PKG_VERSION")))
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
 fn dry_run_reports_discovered_parts() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");
