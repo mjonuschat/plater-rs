@@ -14,6 +14,7 @@ pub fn write_ascii_square_stl(path: &Utf8Path, size: f32) {
     fs::write(path, stl).unwrap();
 }
 
+#[allow(dead_code)]
 pub fn write_binary_square_stl(path: &Utf8Path, size: f32) {
     let triangles = [
         Triangle {

@@ -18,6 +18,44 @@ pub use model::{
 };
 pub use nest::nest_parts;
 
+/// Runs the v0.1 core packing pipeline for one resolved set.
+pub fn pack(request: PackRequest) -> Result<PackResult, PackError> {
+    let mut parts = Vec::new();
+    let mut instance_indices = Vec::new();
+    let mut warnings = Vec::new();
+
+    for resolved in request.parts {
+        let PartSource::Path(path) = &resolved.source;
+        let mesh = load_stl_mesh(path)?;
+        let footprint = extract_footprint(&resolved.display_name, &mesh)?;
+        warnings.extend(footprint.warnings);
+
+        let part_index = parts.len();
+        let quantity = resolved.quantity;
+        parts.push(PackablePart {
+            display_name: resolved.display_name,
+            source: resolved.source,
+            mesh,
+            footprint: footprint.footprint,
+        });
+        instance_indices.extend(std::iter::repeat_n(part_index, quantity));
+    }
+
+    let plates = nest_parts(
+        &request.printer,
+        request.spacing,
+        request.rotation_step,
+        &parts,
+        &instance_indices,
+    )?;
+
+    Ok(PackResult {
+        parts,
+        plates,
+        warnings,
+    })
+}
+
 /// Returns the crate version compiled into this build.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
