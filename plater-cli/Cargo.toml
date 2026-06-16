@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 camino.workspace = true
+chrono.workspace = true
 clap.workspace = true
 plater-core = { path = "../plater-core", version = "0.1.0" }
 serde.workspace = true

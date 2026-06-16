@@ -3,5 +3,6 @@
 pub mod args;
 pub mod config;
 pub mod discover;
+pub mod progress;
 pub mod report;
 pub mod run;
