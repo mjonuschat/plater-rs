@@ -1358,6 +1358,7 @@ mod tests {
         PackablePart {
             display_name: name.to_owned(),
             source: crate::PartSource::Path(format!("{name}.stl").into()),
+            transform: crate::ModelTransform::default(),
             mesh: crate::Mesh { triangles: vec![] },
             footprint: crate::Footprint {
                 occupied: MultiPolygon(vec![]),
@@ -1390,6 +1391,7 @@ mod tests {
         PackablePart {
             display_name: name.to_owned(),
             source: crate::PartSource::Path(format!("{name}.stl").into()),
+            transform: crate::ModelTransform::default(),
             mesh: crate::Mesh { triangles: vec![] },
             footprint: crate::Footprint {
                 occupied,

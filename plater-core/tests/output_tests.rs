@@ -2,8 +2,8 @@ use std::io::Read;
 
 use geo::{Coord, LineString, MultiPolygon, Polygon};
 use plater_core::{
-    BedSize, Footprint, Mesh, PackError, PackablePart, PartSource, Placement, Plate, Point3,
-    Triangle, write_multibed_3mf, write_plate_3mf,
+    BedSize, Footprint, Mesh, ModelTransform, PackError, PackablePart, PartSource, Placement,
+    Plate, Point3, Triangle, write_multibed_3mf, write_plate_3mf,
 };
 use tempfile::tempdir;
 use zip::ZipArchive;
@@ -93,6 +93,7 @@ fn writes_component_based_3mf_zip() {
     let parts = vec![PackablePart {
         display_name: "gear".to_owned(),
         source: PartSource::Path("gear.stl".into()),
+        transform: ModelTransform::default(),
         mesh: mesh_with_xy_bounds(0.0, 0.0, 10.0, 10.0),
         footprint: footprint(0.0, 0.0, 10.0, 10.0),
     }];
@@ -142,6 +143,7 @@ fn writes_prusa_style_multibed_3mf_zip() {
     let parts = vec![PackablePart {
         display_name: "gear".to_owned(),
         source: PartSource::Path("gear.stl".into()),
+        transform: ModelTransform::default(),
         mesh: mesh_with_xy_bounds(0.0, 0.0, 10.0, 10.0),
         footprint: footprint(0.0, 0.0, 10.0, 10.0),
     }];
@@ -218,6 +220,7 @@ fn rotation_transform_compensates_for_rotated_min_corner() {
     let parts = vec![PackablePart {
         display_name: "bar".to_owned(),
         source: PartSource::Path("bar.stl".into()),
+        transform: ModelTransform::default(),
         mesh: mesh_with_xy_bounds(0.0, 0.0, 30.0, 10.0),
         footprint: footprint(0.0, 0.0, 30.0, 10.0),
     }];
@@ -245,6 +248,7 @@ fn angle_zero_transform_compensates_for_non_origin_mesh() {
     let parts = vec![PackablePart {
         display_name: "offset_square".to_owned(),
         source: PartSource::Path("offset_square.stl".into()),
+        transform: ModelTransform::default(),
         mesh: mesh_with_xy_bounds(5.0, 5.0, 15.0, 15.0),
         footprint: footprint(5.0, 5.0, 15.0, 15.0),
     }];
@@ -272,6 +276,7 @@ fn rotation_transform_compensates_for_non_origin_mesh() {
     let parts = vec![PackablePart {
         display_name: "offset_square".to_owned(),
         source: PartSource::Path("offset_square.stl".into()),
+        transform: ModelTransform::default(),
         mesh: mesh_with_xy_bounds(5.0, 5.0, 15.0, 15.0),
         footprint: footprint(5.0, 5.0, 15.0, 15.0),
     }];
@@ -299,6 +304,7 @@ fn escapes_display_name_xml_attribute_values() {
     let parts = vec![PackablePart {
         display_name: "gear&\"<>".to_owned(),
         source: PartSource::Path("gear.stl".into()),
+        transform: ModelTransform::default(),
         mesh: mesh_with_xy_bounds(0.0, 0.0, 10.0, 10.0),
         footprint: footprint(0.0, 0.0, 10.0, 10.0),
     }];

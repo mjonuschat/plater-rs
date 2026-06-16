@@ -3,8 +3,8 @@ mod fixtures;
 use std::sync::Mutex;
 
 use plater_core::{
-    BedSize, PackProgress, PackRequest, PartSource, PlacementRotationStep, PrinterProfile,
-    ResolvedPart, pack_with_progress,
+    BedSize, ModelTransform, PackProgress, PackRequest, PartSource, PlacementRotationStep,
+    PrinterProfile, ResolvedPart, pack_with_progress,
 };
 use tempfile::tempdir;
 
@@ -28,6 +28,7 @@ fn pack_with_progress_reports_preparation_and_packing() {
                 display_name: "square".to_owned(),
                 source: PartSource::Path(path),
                 quantity: 2,
+                transform: ModelTransform::default(),
             }],
         },
         &|event| events.lock().unwrap().push(event),

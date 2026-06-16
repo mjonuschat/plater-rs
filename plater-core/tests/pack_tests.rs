@@ -1,7 +1,8 @@
 mod fixtures;
 
 use plater_core::{
-    BedSize, PackRequest, PartSource, PlacementRotationStep, PrinterProfile, ResolvedPart, pack,
+    BedSize, ModelTransform, PackRequest, PartSource, PlacementRotationStep, PrinterProfile,
+    ResolvedPart, pack,
 };
 use tempfile::tempdir;
 
@@ -23,6 +24,7 @@ fn pack_loads_extracts_expands_and_nests() {
             display_name: "square".to_owned(),
             source: PartSource::Path(path),
             quantity: 2,
+            transform: ModelTransform::default(),
         }],
     })
     .unwrap();
@@ -51,6 +53,7 @@ fn pack_returns_stable_results_across_runs() {
             display_name: "square".to_owned(),
             source: PartSource::Path(path),
             quantity: 2,
+            transform: ModelTransform::default(),
         }],
     };
 

@@ -80,6 +80,24 @@ pub enum PartSource {
     Path(Utf8PathBuf),
 }
 
+/// Uniform model preprocessing transform applied before footprint extraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelTransform {
+    /// Z-axis model rotation in degrees, normalized to `0..=359`.
+    pub model_rotation_degrees: u16,
+    /// Uniform scale in percent. `100` is identity.
+    pub scale_percent: u16,
+}
+
+impl Default for ModelTransform {
+    fn default() -> Self {
+        Self {
+            model_rotation_degrees: 0,
+            scale_percent: 100,
+        }
+    }
+}
+
 /// Part resolved from CLI configuration and directory discovery.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedPart {
@@ -89,6 +107,8 @@ pub struct ResolvedPart {
     pub source: PartSource,
     /// Number of requested instances before expansion.
     pub quantity: usize,
+    /// Model preprocessing transform resolved from config and filename directives.
+    pub transform: ModelTransform,
 }
 
 /// Fully resolved packing request for one configured set.
@@ -153,6 +173,8 @@ pub struct PackablePart {
     pub display_name: String,
     /// Source location that produced this part.
     pub source: PartSource,
+    /// Model preprocessing transform that was baked into `mesh` before footprint extraction.
+    pub transform: ModelTransform,
     /// Loaded source mesh.
     pub mesh: Mesh,
     /// Extracted topology-preserving XY footprint.

@@ -1,7 +1,7 @@
 use geo::{Coord, LineString, MultiPolygon, Polygon};
 use plater_core::{
-    BedSize, Footprint, Mesh, PackError, PackablePart, PartSource, PlacementRotationStep,
-    PrinterProfile, nest_parts,
+    BedSize, Footprint, Mesh, ModelTransform, PackError, PackablePart, PartSource,
+    PlacementRotationStep, PrinterProfile, nest_parts,
 };
 
 fn rect_poly(x: f64, y: f64, width: f64, height: f64) -> Polygon<f64> {
@@ -92,6 +92,7 @@ fn part_with_tolerance(
     PackablePart {
         display_name: name.to_owned(),
         source: PartSource::Path(format!("{name}.stl").into()),
+        transform: ModelTransform::default(),
         mesh: Mesh { triangles: vec![] },
         footprint: Footprint {
             occupied,

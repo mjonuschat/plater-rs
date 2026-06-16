@@ -7,6 +7,7 @@ mod model;
 mod nest;
 mod output;
 mod progress;
+mod transform;
 
 pub use diagnostics::{PackError, PackWarning};
 pub use footprint::{
@@ -15,8 +16,8 @@ pub use footprint::{
 };
 pub use input::load_stl_mesh;
 pub use model::{
-    BedSize, Footprint, Mesh, PackRequest, PackResult, PackablePart, PartSource, Placement,
-    PlacementRotationStep, Plate, Point3, PrinterProfile, ResolvedPart, Triangle,
+    BedSize, Footprint, Mesh, ModelTransform, PackRequest, PackResult, PackablePart, PartSource,
+    Placement, PlacementRotationStep, Plate, Point3, PrinterProfile, ResolvedPart, Triangle,
 };
 pub use nest::{nest_parts, nest_parts_with_progress};
 pub use output::{write_multibed_3mf, write_plate_3mf};
@@ -54,6 +55,7 @@ pub fn pack_with_progress(
         parts.push(PackablePart {
             display_name: resolved.display_name,
             source: resolved.source,
+            transform: resolved.transform,
             mesh,
             footprint: footprint.footprint,
         });

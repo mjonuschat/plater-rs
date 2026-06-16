@@ -29,6 +29,9 @@ pub enum PackError {
     /// A part cannot fit on an empty printer bed in any allowed orientation.
     #[error("part does not fit on printer bed: {part}")]
     PartDoesNotFit { part: String },
+    /// A requested model preprocessing transform produced invalid geometry.
+    #[error("model transform is invalid for {part}: {message}")]
+    InvalidTransform { part: String, message: String },
     /// Output writing was stopped because the target path already exists.
     #[error("output path already exists: {path}")]
     OutputExists { path: Utf8PathBuf },

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use camino::{Utf8Path, Utf8PathBuf};
-use plater_core::{PartSource, ResolvedPart};
+use plater_core::{ModelTransform, PartSource, ResolvedPart};
 use walkdir::{DirEntry, WalkDir};
 
 /// Maximum per-file quantity accepted by v0.1 discovery before instance expansion.
@@ -87,6 +87,7 @@ pub fn discover_set(
             display_name,
             source: PartSource::Path(path),
             quantity,
+            transform: ModelTransform::default(),
         });
     }
 

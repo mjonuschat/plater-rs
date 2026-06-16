@@ -1,7 +1,7 @@
 use geo::MultiPolygon;
 use plater_core::{
-    BedSize, Footprint, PackRequest, PartSource, PlacementRotationStep, PrinterProfile,
-    ResolvedPart,
+    BedSize, Footprint, ModelTransform, PackRequest, PartSource, PlacementRotationStep,
+    PrinterProfile, ResolvedPart,
 };
 
 #[test]
@@ -47,6 +47,7 @@ fn resolved_part_has_stable_display_identity() {
         display_name: "gear_2".to_owned(),
         source: PartSource::Path("input/subdir/gear_x3.stl".into()),
         quantity: 3,
+        transform: ModelTransform::default(),
     };
 
     assert_eq!(part.display_name, "gear_2");
@@ -67,6 +68,7 @@ fn pack_request_keeps_resolved_model_separate_from_cli_config() {
             display_name: "gear".to_owned(),
             source: PartSource::Path("input/gear_x2.stl".into()),
             quantity: 2,
+            transform: ModelTransform::default(),
         }],
     };
 
