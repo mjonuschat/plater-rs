@@ -4,7 +4,10 @@ mod diagnostics;
 mod model;
 
 pub use diagnostics::{PackError, PackWarning};
-pub use model::{BedSize, PartSource, PlacementRotationStep, PrinterProfile, ResolvedPart};
+pub use model::{
+    BedSize, Footprint, Mesh, PackRequest, PackResult, PackablePart, PartSource, Placement,
+    PlacementRotationStep, Plate, Point3, PrinterProfile, ResolvedPart, Triangle,
+};
 
 /// Returns the crate version compiled into this build.
 pub fn version() -> &'static str {

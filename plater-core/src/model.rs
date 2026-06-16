@@ -1,4 +1,7 @@
 use camino::Utf8PathBuf;
+use geo::MultiPolygon;
+
+use crate::PackWarning;
 
 /// Two-dimensional printer bed dimensions in millimeters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,4 +89,105 @@ pub struct ResolvedPart {
     pub source: PartSource,
     /// Number of requested instances before expansion.
     pub quantity: usize,
+}
+
+/// Fully resolved packing request for one configured set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackRequest {
+    /// User-facing set name.
+    pub set_name: String,
+    /// Printer profile selected for the set.
+    pub printer: PrinterProfile,
+    /// Requested item-item and item-bed spacing in millimeters.
+    pub spacing: f64,
+    /// Cardinal rotation mode selected for placement search.
+    pub rotation_step: PlacementRotationStep,
+    /// Resolved unique parts before quantity expansion.
+    pub parts: Vec<ResolvedPart>,
+}
+
+/// Three-dimensional mesh point in STL coordinate units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point3 {
+    /// X coordinate.
+    pub x: f32,
+    /// Y coordinate.
+    pub y: f32,
+    /// Z coordinate.
+    pub z: f32,
+}
+
+/// Triangle from an STL mesh.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Triangle {
+    /// Triangle vertices in source mesh order.
+    pub vertices: [Point3; 3],
+}
+
+/// Loaded STL mesh represented as triangles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mesh {
+    /// Mesh triangles after STL parsing.
+    pub triangles: Vec<Triangle>,
+}
+
+/// Topology-preserving XY occupied region for one part.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Footprint {
+    /// Occupied XY geometry, preserving holes and disconnected islands.
+    pub occupied: MultiPolygon<f64>,
+    /// Total occupied area in square millimeters.
+    pub area: f64,
+    /// Number of disconnected occupied islands.
+    pub island_count: usize,
+    /// Stable normalized geometry fingerprint for deterministic checks.
+    pub canonical_fingerprint: String,
+}
+
+/// Part with loaded mesh and extracted footprint ready for placement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackablePart {
+    /// Stable display name used in reports and output metadata.
+    pub display_name: String,
+    /// Source location that produced this part.
+    pub source: PartSource,
+    /// Loaded source mesh.
+    pub mesh: Mesh,
+    /// Extracted topology-preserving XY footprint.
+    pub footprint: Footprint,
+}
+
+/// Placement of one part instance on one plate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    /// Index into `PackResult::parts`.
+    pub part_index: usize,
+    /// X coordinate of the transformed footprint bounding-box min corner.
+    pub x: f64,
+    /// Y coordinate of the transformed footprint bounding-box min corner.
+    pub y: f64,
+    /// Applied cardinal rotation in degrees.
+    pub rotation_degrees: u16,
+}
+
+/// One physical print plate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plate {
+    /// One-based plate index in output order.
+    pub index: usize,
+    /// Placements assigned to this plate.
+    pub placements: Vec<Placement>,
+    /// Occupied area divided by full bed area.
+    pub utilization: f64,
+}
+
+/// Complete packing result for one request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackResult {
+    /// Unique loaded parts referenced by placements.
+    pub parts: Vec<PackablePart>,
+    /// Physical plates produced by the packer.
+    pub plates: Vec<Plate>,
+    /// Non-fatal diagnostics produced during packing.
+    pub warnings: Vec<PackWarning>,
 }
