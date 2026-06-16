@@ -28,7 +28,7 @@ pub struct Args {
     pub output_dir: Option<Utf8PathBuf>,
 
     /// Select generated 3MF output layout.
-    #[arg(long, value_enum, default_value_t = OutputMode::PerPlate)]
+    #[arg(long, value_enum, default_value_t = OutputMode::MultiBed)]
     pub output_mode: OutputMode,
 
     /// Resolve config and discovery without loading meshes, packing, or writing output.

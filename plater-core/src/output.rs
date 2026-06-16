@@ -6,7 +6,7 @@ use camino::Utf8Path;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::{PackError, PackablePart, Placement, Plate};
+use crate::{BedSize, PackError, PackablePart, Placement, Plate};
 
 /// Writes one physical plate as a 3MF archive.
 pub fn write_plate_3mf(
@@ -14,8 +14,22 @@ pub fn write_plate_3mf(
     parts: &[PackablePart],
     plate: &Plate,
 ) -> Result<(), PackError> {
-    let model = build_model(path, parts, plate)?;
+    let model = build_plate_model(path, parts, plate)?;
+    write_model_archive(path, &model)
+}
 
+/// Writes all physical plates as one PrusaSlicer-style multi-bed 3MF archive.
+pub fn write_multibed_3mf(
+    path: &Utf8Path,
+    parts: &[PackablePart],
+    plates: &[Plate],
+    bed: BedSize,
+) -> Result<(), PackError> {
+    let model = build_multibed_model(path, parts, plates, bed)?;
+    write_model_archive(path, &model)
+}
+
+fn write_model_archive(path: &Utf8Path, model: &str) -> Result<(), PackError> {
     if let Some(parent) = path.parent()
         && !parent.as_str().is_empty()
     {
@@ -34,7 +48,7 @@ pub fn write_plate_3mf(
         options,
     )?;
     write_zip_entry(&mut zip, path, "_rels/.rels", RELATIONSHIPS, options)?;
-    write_zip_entry(&mut zip, path, "3D/3dmodel.model", &model, options)?;
+    write_zip_entry(&mut zip, path, "3D/3dmodel.model", model, options)?;
     zip.finish()
         .map_err(|error| output_write_error(path, error))?;
 
@@ -85,7 +99,7 @@ impl Rotation {
     }
 }
 
-fn build_model(
+fn build_plate_model(
     path: &Utf8Path,
     parts: &[PackablePart],
     plate: &Plate,
@@ -132,6 +146,48 @@ fn build_model(
     Ok(model)
 }
 
+fn build_multibed_model(
+    path: &Utf8Path,
+    parts: &[PackablePart],
+    plates: &[Plate],
+    bed: BedSize,
+) -> Result<String, PackError> {
+    let part_object_ids = multibed_part_object_ids(path, parts, plates)?;
+
+    let mut model = String::new();
+    model.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    model.push('\n');
+    model.push_str(
+        r#"<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06">"#,
+    );
+    model.push('\n');
+    model.push_str("  <metadata name=\"slic3rpe:Version3mf\">1</metadata>\n");
+    model.push_str("  <resources>\n");
+
+    for (&part_index, &object_id) in &part_object_ids {
+        write_mesh_object(&mut model, object_id, &parts[part_index]);
+    }
+
+    model.push_str("  </resources>\n");
+    model.push_str("  <build>\n");
+    for plate in plates {
+        let (bed_x, bed_y) = multibed_plate_translation(path, bed, plate.index)?;
+        for placement in &plate.placements {
+            let object_id = part_object_ids[&placement.part_index];
+            let transform =
+                placement_transform(path, &parts[placement.part_index], *placement, bed_x, bed_y)?;
+            model.push_str(&format!(
+                "    <item objectid=\"{}\" transform=\"{}\" printable=\"1\"/>\n",
+                object_id, transform
+            ));
+        }
+    }
+    model.push_str("  </build>\n");
+    model.push_str("</model>\n");
+
+    Ok(model)
+}
+
 fn part_object_ids(
     path: &Utf8Path,
     parts: &[PackablePart],
@@ -149,6 +205,34 @@ fn part_object_ids(
             ));
         }
         used_part_indices.insert(placement.part_index);
+    }
+
+    Ok(used_part_indices
+        .into_iter()
+        .enumerate()
+        .map(|(offset, part_index)| (part_index, offset + 1))
+        .collect())
+}
+
+fn multibed_part_object_ids(
+    path: &Utf8Path,
+    parts: &[PackablePart],
+    plates: &[Plate],
+) -> Result<BTreeMap<usize, usize>, PackError> {
+    let mut used_part_indices = BTreeSet::new();
+    for plate in plates {
+        for placement in &plate.placements {
+            if placement.part_index >= parts.len() {
+                return Err(output_write_message(
+                    path,
+                    format!(
+                        "placement references missing part index {}",
+                        placement.part_index
+                    ),
+                ));
+            }
+            used_part_indices.insert(placement.part_index);
+        }
     }
 
     Ok(used_part_indices
@@ -197,6 +281,16 @@ fn component_transform(
     part: &PackablePart,
     placement: Placement,
 ) -> Result<String, PackError> {
+    placement_transform(path, part, placement, 0.0, 0.0)
+}
+
+fn placement_transform(
+    path: &Utf8Path,
+    part: &PackablePart,
+    placement: Placement,
+    offset_x: f64,
+    offset_y: f64,
+) -> Result<String, PackError> {
     let rotation = Rotation::for_degrees(placement.rotation_degrees).ok_or_else(|| {
         output_write_message(
             path,
@@ -213,8 +307,8 @@ fn component_transform(
             format!("part has empty footprint: {}", part.display_name),
         ));
     };
-    let translate_x = placement.x - min_x;
-    let translate_y = placement.y - min_y;
+    let translate_x = offset_x + placement.x - min_x;
+    let translate_y = offset_y + placement.y - min_y;
     if !translate_x.is_finite() || !translate_y.is_finite() {
         return Err(output_write_message(
             path,
@@ -228,6 +322,49 @@ fn component_transform(
         format_number(translate_x),
         format_number(translate_y)
     ))
+}
+
+fn multibed_plate_translation(
+    path: &Utf8Path,
+    bed: BedSize,
+    plate_index: usize,
+) -> Result<(f64, f64), PackError> {
+    if plate_index == 0 {
+        return Err(output_write_message(
+            path,
+            "multi-bed plate index must be one-based".to_owned(),
+        ));
+    }
+    if !bed.x.is_finite() || !bed.y.is_finite() || bed.x <= 0.0 || bed.y <= 0.0 {
+        return Err(output_write_message(
+            path,
+            "multi-bed output requires a finite positive bed size".to_owned(),
+        ));
+    }
+
+    let zero_based_index = plate_index - 1;
+    let (grid_x, grid_y) = prusa_bed_grid_coords(zero_based_index);
+    let gap = (bed.x.hypot(bed.y) * 0.3).min(100.0);
+    Ok((grid_x as f64 * (bed.x + gap), grid_y as f64 * (bed.y + gap)))
+}
+
+fn prusa_bed_grid_coords(zero_based_index: usize) -> (usize, usize) {
+    if zero_based_index == 0 {
+        return (0, 0);
+    }
+
+    let id = zero_based_index + 1;
+    let mut square = 1usize;
+    while (square + 1) * (square + 1) < id {
+        square += 1;
+    }
+
+    let offset = id - square * square;
+    if offset <= square {
+        (square, offset - 1)
+    } else {
+        (offset - square - 1, square)
+    }
 }
 
 fn rotated_footprint_min(part: &PackablePart, rotation: Rotation) -> Option<(f64, f64)> {

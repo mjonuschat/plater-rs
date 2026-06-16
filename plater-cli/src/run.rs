@@ -77,6 +77,10 @@ pub fn run(args: Args) -> Result<()> {
 
     for (set, parts) in discovered {
         let printer_config = &merged.printers[&set.printer];
+        let printer_bed = plater_core::BedSize {
+            x: printer_config.bed.x,
+            y: printer_config.bed.y,
+        };
         let set_started = Instant::now();
         let file_count = parts.len();
         let instance_count = parts.iter().map(|part| part.quantity).sum::<usize>();
@@ -90,10 +94,7 @@ pub fn run(args: Args) -> Result<()> {
             set_name: set.name.clone(),
             printer: plater_core::PrinterProfile {
                 name: set.printer.clone(),
-                bed: plater_core::BedSize {
-                    x: printer_config.bed.x,
-                    y: printer_config.bed.y,
-                },
+                bed: printer_bed,
             },
             spacing: merged.defaults.spacing,
             rotation_step: merged.defaults.placement_rotation_step_degrees.into(),
@@ -144,7 +145,10 @@ pub fn run(args: Args) -> Result<()> {
                 }
             }
             OutputMode::MultiBed => {
-                bail!("multi-bed output is not implemented yet");
+                let path = set_output_dir.join(format!("{}.3mf", set.name));
+                render_progress(CliProgressEvent::OutputWriteStarted { path: &path })?;
+                plater_core::write_multibed_3mf(&path, &result.parts, &result.plates, printer_bed)
+                    .with_context(|| format!("failed to write {}", path))?;
             }
         }
 

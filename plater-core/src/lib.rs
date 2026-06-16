@@ -19,7 +19,7 @@ pub use model::{
     PlacementRotationStep, Plate, Point3, PrinterProfile, ResolvedPart, Triangle,
 };
 pub use nest::{nest_parts, nest_parts_with_progress};
-pub use output::write_plate_3mf;
+pub use output::{write_multibed_3mf, write_plate_3mf};
 pub use progress::PackProgress;
 
 /// Runs the v0.1 core packing pipeline for one resolved set.

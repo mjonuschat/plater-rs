@@ -122,7 +122,7 @@ fn relative_source_directories_resolve_from_project_config_dir() {
 }
 
 #[test]
-fn full_run_writes_one_plate_file() {
+fn full_run_defaults_to_multibed_project_file() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");
     let output = temp.path().join("output");
@@ -163,7 +163,8 @@ fn full_run_writes_one_plate_file() {
         .success()
         .stdout(predicate::str::contains("Wrote 1 plate"));
 
-    assert!(output.join("mk4/brackets/plate_001.3mf").exists());
+    assert!(output.join("mk4/brackets/brackets.3mf").exists());
+    assert!(!output.join("mk4/brackets/plate_001.3mf").exists());
 }
 
 #[test]
@@ -272,7 +273,7 @@ fn full_run_rejects_output_collision() {
     let output = temp.path().join("output");
     fs::create_dir_all(&input).unwrap();
     fs::create_dir_all(output.join("mk4/brackets")).unwrap();
-    fs::write(output.join("mk4/brackets/plate_001.3mf"), b"exists").unwrap();
+    fs::write(output.join("mk4/brackets/brackets.3mf"), b"exists").unwrap();
     fs::write(
         input.join("square.stl"),
         "solid square\n\
@@ -359,7 +360,7 @@ fn explicit_per_plate_output_mode_preserves_v0_1_layout() {
 }
 
 #[test]
-fn multibed_output_mode_fails_clearly_until_writer_exists() {
+fn multibed_output_mode_writes_one_project_file_per_set() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");
     let output = temp.path().join("output");
@@ -399,8 +400,9 @@ fn multibed_output_mode_fails_clearly_until_writer_exists() {
         .arg("--output-mode")
         .arg("multi-bed")
         .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "multi-bed output is not implemented yet",
-        ));
+        .success()
+        .stdout(predicate::str::contains("Wrote 1 plate"));
+
+    assert!(output.join("mk4/brackets/brackets.3mf").exists());
+    assert!(!output.join("mk4/brackets/plate_001.3mf").exists());
 }

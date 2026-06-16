@@ -2,8 +2,8 @@ use std::io::Read;
 
 use geo::{Coord, LineString, MultiPolygon, Polygon};
 use plater_core::{
-    Footprint, Mesh, PackError, PackablePart, PartSource, Placement, Plate, Point3, Triangle,
-    write_plate_3mf,
+    BedSize, Footprint, Mesh, PackError, PackablePart, PartSource, Placement, Plate, Point3,
+    Triangle, write_multibed_3mf, write_plate_3mf,
 };
 use tempfile::tempdir;
 use zip::ZipArchive;
@@ -133,6 +133,82 @@ fn writes_component_based_3mf_zip() {
     assert_eq!(model.matches("<component objectid=\"1\"").count(), 2);
     assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 5 6 0\""));
     assert!(model.contains("transform=\"0 1 0 -1 0 0 0 0 1 30 6 0\""));
+}
+
+#[test]
+fn writes_prusa_style_multibed_3mf_zip() {
+    let temp = tempdir().unwrap();
+    let path = camino::Utf8PathBuf::from_path_buf(temp.path().join("brackets.3mf")).unwrap();
+    let parts = vec![PackablePart {
+        display_name: "gear".to_owned(),
+        source: PartSource::Path("gear.stl".into()),
+        mesh: mesh_with_xy_bounds(0.0, 0.0, 10.0, 10.0),
+        footprint: footprint(0.0, 0.0, 10.0, 10.0),
+    }];
+    let plates = vec![
+        Plate {
+            index: 1,
+            placements: vec![Placement {
+                part_index: 0,
+                x: 5.0,
+                y: 6.0,
+                rotation_degrees: 0,
+            }],
+            utilization: 0.1,
+        },
+        Plate {
+            index: 2,
+            placements: vec![Placement {
+                part_index: 0,
+                x: 5.0,
+                y: 6.0,
+                rotation_degrees: 90,
+            }],
+            utilization: 0.1,
+        },
+        Plate {
+            index: 3,
+            placements: vec![Placement {
+                part_index: 0,
+                x: 5.0,
+                y: 6.0,
+                rotation_degrees: 0,
+            }],
+            utilization: 0.1,
+        },
+        Plate {
+            index: 4,
+            placements: vec![Placement {
+                part_index: 0,
+                x: 5.0,
+                y: 6.0,
+                rotation_degrees: 0,
+            }],
+            utilization: 0.1,
+        },
+    ];
+
+    write_multibed_3mf(&path, &parts, &plates, BedSize { x: 300.0, y: 300.0 }).unwrap();
+
+    assert!(read_zip_entry(&path, "[Content_Types].xml").contains("<Types"));
+    assert!(read_zip_entry(&path, "_rels/.rels").contains("<Relationships"));
+    let model = read_zip_entry(&path, "3D/3dmodel.model");
+
+    assert!(model.contains("xmlns:slic3rpe=\"http://schemas.slic3r.org/3mf/2017/06\""));
+    assert!(model.contains("<metadata name=\"slic3rpe:Version3mf\">1</metadata>"));
+    assert_eq!(
+        model
+            .matches("<object id=\"1\" type=\"model\" name=\"gear\"")
+            .count(),
+        1
+    );
+    assert_eq!(model.matches("<mesh>").count(), 1);
+    assert_eq!(model.matches("<components>").count(), 0);
+    assert_eq!(model.matches("<item ").count(), 4);
+    assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 5 6 0\" printable=\"1\""));
+    assert!(model.contains("transform=\"0 1 0 -1 0 0 0 0 1 415 6 0\" printable=\"1\""));
+    assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 5 406 0\" printable=\"1\""));
+    assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 405 406 0\" printable=\"1\""));
 }
 
 #[test]
