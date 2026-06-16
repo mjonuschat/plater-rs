@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, anyhow, bail};
 use camino::Utf8PathBuf;
 use clap::ValueEnum;
+use plater_core::ModelTransform;
 use serde::Deserialize;
 
 /// Slicer compatibility target selected for output generation.
@@ -70,6 +71,9 @@ impl From<PlacementRotationStepConfig> for plater_core::PlacementRotationStep {
     }
 }
 
+/// Maximum uniform model scale accepted from config or filename directives.
+pub const MAX_SCALE_PERCENT: u64 = 10_000;
+
 /// Fully resolved default settings after applying built-in, global, project, and CLI values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DefaultsConfig {
@@ -83,6 +87,10 @@ pub struct DefaultsConfig {
     pub spacing: f64,
     /// Cardinal placement rotation step.
     pub placement_rotation_step_degrees: PlacementRotationStepConfig,
+    /// Z-axis model rotation applied before footprint extraction.
+    pub model_rotation_degrees: u16,
+    /// Uniform model scale in percent applied before footprint extraction.
+    pub scale_percent: u16,
 }
 
 impl Default for DefaultsConfig {
@@ -93,6 +101,8 @@ impl Default for DefaultsConfig {
             layout: Layout::Multi,
             spacing: 2.0,
             placement_rotation_step_degrees: PlacementRotationStepConfig::Ninety,
+            model_rotation_degrees: 0,
+            scale_percent: 100,
         }
     }
 }
@@ -111,6 +121,10 @@ pub struct PartialDefaultsConfig {
     pub spacing: Option<f64>,
     /// Optional placement rotation step override.
     pub placement_rotation_step_degrees: Option<PlacementRotationStepConfig>,
+    /// Optional model Z rotation override in degrees.
+    pub model_rotation_degrees: Option<u64>,
+    /// Optional uniform model scale override in percent.
+    pub scale_percent: Option<u64>,
 }
 
 /// Two-dimensional printer bed dimensions from config, in millimeters.
@@ -159,6 +173,10 @@ pub struct SetConfig {
     /// Substrings that exclude matching filenames.
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// Optional set-level model Z rotation override in degrees.
+    pub model_rotation_degrees: Option<u64>,
+    /// Optional set-level uniform model scale override in percent.
+    pub scale_percent: Option<u64>,
 }
 
 /// Config loaded from a TOML file before merge and validation.
@@ -219,7 +237,7 @@ pub fn merge_configs(
         if !global_config.sets.is_empty() {
             bail!("global config must not define sets");
         }
-        apply_defaults(&mut defaults, global_config.defaults);
+        apply_defaults(&mut defaults, global_config.defaults)?;
         printers.extend(global_config.printers);
     }
 
@@ -230,7 +248,7 @@ pub fn merge_configs(
         }
     }
 
-    apply_defaults(&mut defaults, project.defaults);
+    apply_defaults(&mut defaults, project.defaults)?;
     printers.extend(project.printers);
 
     if let Some(output_dir) = cli.output_dir {
@@ -251,6 +269,8 @@ pub fn merge_configs(
                 set.printer
             );
         }
+        set_model_transform(&defaults, set)
+            .with_context(|| format!("invalid model transform for set {}", set.name))?;
     }
 
     validate_defaults(&defaults)?;
@@ -264,7 +284,7 @@ pub fn merge_configs(
     })
 }
 
-fn apply_defaults(defaults: &mut DefaultsConfig, partial: PartialDefaultsConfig) {
+fn apply_defaults(defaults: &mut DefaultsConfig, partial: PartialDefaultsConfig) -> Result<()> {
     if let Some(output_dir) = partial.output_dir {
         defaults.output_dir = output_dir;
     }
@@ -280,6 +300,43 @@ fn apply_defaults(defaults: &mut DefaultsConfig, partial: PartialDefaultsConfig)
     if let Some(step) = partial.placement_rotation_step_degrees {
         defaults.placement_rotation_step_degrees = step;
     }
+    if let Some(rotation) = partial.model_rotation_degrees {
+        defaults.model_rotation_degrees = normalize_model_rotation_degrees(rotation)?;
+    }
+    if let Some(scale) = partial.scale_percent {
+        defaults.scale_percent = validate_scale_percent(scale)?;
+    }
+    Ok(())
+}
+
+/// Normalizes a non-negative model rotation degree value into `0..=359`.
+pub fn normalize_model_rotation_degrees(value: u64) -> Result<u16> {
+    Ok((value % 360) as u16)
+}
+
+/// Validates uniform model scale percent and converts it to the core type.
+pub fn validate_scale_percent(value: u64) -> Result<u16> {
+    if !(1..=MAX_SCALE_PERCENT).contains(&value) {
+        bail!("scale_percent must be in 1..={MAX_SCALE_PERCENT}");
+    }
+    Ok(value as u16)
+}
+
+/// Resolves the effective transform for a set before filename overrides.
+pub fn set_model_transform(defaults: &DefaultsConfig, set: &SetConfig) -> Result<ModelTransform> {
+    let model_rotation_degrees = match set.model_rotation_degrees {
+        Some(value) => normalize_model_rotation_degrees(value)?,
+        None => defaults.model_rotation_degrees,
+    };
+    let scale_percent = match set.scale_percent {
+        Some(value) => validate_scale_percent(value)?,
+        None => defaults.scale_percent,
+    };
+
+    Ok(ModelTransform {
+        model_rotation_degrees,
+        scale_percent,
+    })
 }
 
 fn validate_defaults(defaults: &DefaultsConfig) -> Result<()> {

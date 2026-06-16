@@ -115,6 +115,128 @@ fn output_targeting_uses_global_project_cli_merge_order() {
 }
 
 #[test]
+fn model_transform_defaults_merge_through_global_project_and_set() {
+    let global = load_project_config(
+        r#"
+        [defaults]
+        model_rotation_degrees = 45
+        scale_percent = 80
+        "#,
+    )
+    .unwrap();
+
+    let project = load_project_config(
+        r#"
+        [defaults]
+        model_rotation_degrees = 90
+
+        [printers.mk4]
+        bed = { x = 250, y = 210 }
+
+        [[sets]]
+        name = "brackets"
+        printer = "mk4"
+        scale_percent = 125
+        source = { type = "directories", directories = ["./input"] }
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(Some(global), project, CliOverrides::default()).unwrap();
+    let transform =
+        plater_cli::config::set_model_transform(&merged.defaults, &merged.sets[0]).unwrap();
+
+    assert_eq!(merged.defaults.model_rotation_degrees, 90);
+    assert_eq!(merged.defaults.scale_percent, 80);
+    assert_eq!(transform.model_rotation_degrees, 90);
+    assert_eq!(transform.scale_percent, 125);
+}
+
+#[test]
+fn model_rotation_degrees_normalizes_modulo_360() {
+    let project = load_project_config(
+        r#"
+        [defaults]
+        model_rotation_degrees = 450
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
+
+    assert_eq!(merged.defaults.model_rotation_degrees, 90);
+}
+
+#[test]
+fn invalid_scale_percent_is_rejected() {
+    for scale in ["0", "10001"] {
+        let project = load_project_config(&format!(
+            r#"
+            [defaults]
+            scale_percent = {scale}
+            "#
+        ))
+        .unwrap();
+
+        let error = merge_configs(None, project, CliOverrides::default()).unwrap_err();
+
+        assert!(error.to_string().contains("scale_percent"));
+    }
+}
+
+#[test]
+fn invalid_set_transform_is_rejected_during_merge() {
+    let project = load_project_config(
+        r#"
+        [printers.mk4]
+        bed = { x = 250, y = 210 }
+
+        [[sets]]
+        name = "bad"
+        printer = "mk4"
+        scale_percent = 10001
+        source = { type = "directories", directories = ["./input"] }
+
+        [[sets]]
+        name = "good"
+        printer = "mk4"
+        source = { type = "directories", directories = ["./input"] }
+        "#,
+    )
+    .unwrap();
+
+    let error = merge_configs(None, project, CliOverrides::default()).unwrap_err();
+
+    assert!(format!("{error:#}").contains("bad"));
+    assert!(format!("{error:#}").contains("scale_percent"));
+}
+
+#[test]
+fn set_transform_fields_are_allowed_but_output_targeting_stays_defaults_only() {
+    let project = load_project_config(
+        r#"
+        [printers.mk4]
+        bed = { x = 250, y = 210 }
+
+        [[sets]]
+        name = "brackets"
+        printer = "mk4"
+        model_rotation_degrees = 30
+        scale_percent = 75
+        source = { type = "directories", directories = ["./input"] }
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
+    let transform =
+        plater_cli::config::set_model_transform(&merged.defaults, &merged.sets[0]).unwrap();
+
+    assert_eq!(transform.model_rotation_degrees, 30);
+    assert_eq!(transform.scale_percent, 75);
+}
+
+#[test]
 fn global_output_targeting_is_honored_when_project_and_cli_are_unset() {
     let global = load_project_config(
         r#"
