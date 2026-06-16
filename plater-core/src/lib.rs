@@ -4,6 +4,7 @@ mod diagnostics;
 mod footprint;
 mod input;
 mod model;
+mod nest;
 
 pub use diagnostics::{PackError, PackWarning};
 pub use footprint::{
@@ -15,6 +16,7 @@ pub use model::{
     BedSize, Footprint, Mesh, PackRequest, PackResult, PackablePart, PartSource, Placement,
     PlacementRotationStep, Plate, Point3, PrinterProfile, ResolvedPart, Triangle,
 };
+pub use nest::nest_parts;
 
 /// Returns the crate version compiled into this build.
 pub fn version() -> &'static str {

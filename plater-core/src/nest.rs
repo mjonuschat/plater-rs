@@ -1,0 +1,551 @@
+use std::cmp::Ordering;
+
+use geo::{
+    BoundingRect, Coord, Distance, Euclidean, Intersects, LineString, MultiPolygon, Polygon, Rect,
+};
+
+use crate::footprint::{
+    CANDIDATE_QUANTIZATION_STEP, GEOMETRY_CLEARANCE_EPSILON, open_ring_coords, quantize,
+};
+use crate::{PackError, PackablePart, Placement, PlacementRotationStep, Plate, PrinterProfile};
+
+#[derive(Debug, Clone, Copy)]
+struct Bed {
+    width: f64,
+    height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Candidate {
+    x: f64,
+    y: f64,
+    angle_degrees: u16,
+}
+
+impl Eq for Candidate {}
+
+impl PartialOrd for Candidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Candidate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.y
+            .total_cmp(&other.y)
+            .then_with(|| self.x.total_cmp(&other.x))
+            .then_with(|| self.angle_degrees.cmp(&other.angle_degrees))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PlacedShape {
+    footprint: MultiPolygon<f64>,
+    placement: Placement,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedPlacedShape {
+    footprint: MultiPolygon<f64>,
+    bounds: Rect<f64>,
+    aabb_is_exact: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum AabbPrefilter {
+    Reject,
+    Clear(MultiPolygon<f64>),
+    NeedsExact(MultiPolygon<f64>),
+}
+
+/// Packs requested part instances onto deterministic one-or-more plates.
+pub fn nest_parts(
+    printer: &PrinterProfile,
+    spacing: f64,
+    rotation_step: PlacementRotationStep,
+    parts: &[PackablePart],
+    instances: &[usize],
+) -> Result<Vec<Plate>, PackError> {
+    let bed = Bed {
+        width: printer.bed.x,
+        height: printer.bed.y,
+    };
+    let mut ordered = instances.to_vec();
+    ordered.sort_by(|left, right| compare_instances(parts, *left, *right));
+
+    let mut plates: Vec<Plate> = Vec::new();
+    for part_index in ordered {
+        let mut selected = None;
+        for plate in &plates {
+            if let Some(placement) =
+                best_placement_on_plate(plate, bed, spacing, rotation_step, parts, part_index)
+            {
+                selected = Some((plate.index, placement));
+                break;
+            }
+        }
+
+        if let Some((plate_index, placement)) = selected {
+            let plate = plates
+                .iter_mut()
+                .find(|plate| plate.index == plate_index)
+                .expect("selected plate must still exist");
+            plate.placements.push(placement);
+            plate.utilization = utilization(plate, parts, printer);
+            continue;
+        }
+
+        let mut plate = Plate {
+            index: plates.len() + 1,
+            placements: Vec::new(),
+            utilization: 0.0,
+        };
+        let placement =
+            best_placement_on_plate(&plate, bed, spacing, rotation_step, parts, part_index)
+                .ok_or_else(|| PackError::PartDoesNotFit {
+                    part: parts[part_index].display_name.clone(),
+                })?;
+        plate.placements.push(placement);
+        plate.utilization = utilization(&plate, parts, printer);
+        plates.push(plate);
+    }
+
+    Ok(plates)
+}
+
+fn compare_instances(parts: &[PackablePart], left: usize, right: usize) -> Ordering {
+    let left_part = &parts[left];
+    let right_part = &parts[right];
+    right_part
+        .footprint
+        .area
+        .total_cmp(&left_part.footprint.area)
+        .then_with(|| left_part.display_name.cmp(&right_part.display_name))
+        .then_with(|| left_part.source.cmp(&right_part.source))
+}
+
+fn best_placement_on_plate(
+    plate: &Plate,
+    bed: Bed,
+    spacing: f64,
+    rotation_step: PlacementRotationStep,
+    parts: &[PackablePart],
+    part_index: usize,
+) -> Option<Placement> {
+    let placed_shapes = placed_shapes(plate, parts);
+    let indexed_placed = index_placed_shapes(&placed_shapes);
+    let candidate_shape = &parts[part_index].footprint.occupied;
+    let mut best: Option<(Placement, Rect<f64>)> = None;
+
+    for angle_degrees in rotation_step.angles() {
+        for candidate in
+            generate_candidates(bed, spacing, &placed_shapes, candidate_shape, angle_degrees)
+        {
+            let transformed =
+                match aabb_prefilter(bed, spacing, &indexed_placed, candidate_shape, candidate) {
+                    AabbPrefilter::Reject => continue,
+                    AabbPrefilter::Clear(transformed) => transformed,
+                    AabbPrefilter::NeedsExact(transformed) => {
+                        if exact_feasible_transformed(bed, spacing, &indexed_placed, &transformed) {
+                            transformed
+                        } else {
+                            continue;
+                        }
+                    }
+                };
+            let Some(bounds) = transformed.bounding_rect() else {
+                continue;
+            };
+            let placement = Placement {
+                part_index,
+                x: candidate.x,
+                y: candidate.y,
+                rotation_degrees: candidate.angle_degrees,
+            };
+            if best.as_ref().is_none_or(|(current, current_bounds)| {
+                compare_placement_key(bounds, placement, *current_bounds, *current)
+                    == Ordering::Less
+            }) {
+                best = Some((placement, bounds));
+            }
+        }
+    }
+
+    best.map(|(placement, _)| placement)
+}
+
+fn placed_shapes(plate: &Plate, parts: &[PackablePart]) -> Vec<PlacedShape> {
+    plate
+        .placements
+        .iter()
+        .map(|placement| PlacedShape {
+            footprint: parts[placement.part_index].footprint.occupied.clone(),
+            placement: *placement,
+        })
+        .collect()
+}
+
+fn compare_placement_key(
+    left_bounds: Rect<f64>,
+    left: Placement,
+    right_bounds: Rect<f64>,
+    right: Placement,
+) -> Ordering {
+    quantize(left_bounds.max().y)
+        .total_cmp(&quantize(right_bounds.max().y))
+        .then_with(|| quantize(left_bounds.max().x).total_cmp(&quantize(right_bounds.max().x)))
+        .then_with(|| quantize(left.y).total_cmp(&quantize(right.y)))
+        .then_with(|| quantize(left.x).total_cmp(&quantize(right.x)))
+        .then_with(|| left.rotation_degrees.cmp(&right.rotation_degrees))
+}
+
+fn index_placed_shapes(placed: &[PlacedShape]) -> Vec<IndexedPlacedShape> {
+    placed
+        .iter()
+        .filter_map(|placed| {
+            let footprint = transform(&placed.footprint, placed.placement);
+            let bounds = footprint.bounding_rect()?;
+            let aabb_is_exact = footprint_matches_bounds(&footprint, bounds);
+            Some(IndexedPlacedShape {
+                footprint,
+                bounds,
+                aabb_is_exact,
+            })
+        })
+        .collect()
+}
+
+fn aabb_prefilter(
+    bed: Bed,
+    spacing: f64,
+    placed: &[IndexedPlacedShape],
+    candidate: &MultiPolygon<f64>,
+    candidate_placement: Candidate,
+) -> AabbPrefilter {
+    let clearance = required_clearance(spacing);
+    let placement = Placement {
+        part_index: 0,
+        x: candidate_placement.x,
+        y: candidate_placement.y,
+        rotation_degrees: candidate_placement.angle_degrees,
+    };
+    let transformed = transform(candidate, placement);
+    if !inside_bed_with_clearance(bed, &transformed, clearance) {
+        return AabbPrefilter::Reject;
+    }
+    let Some(candidate_bounds) = transformed.bounding_rect() else {
+        return AabbPrefilter::Reject;
+    };
+
+    let overlapping: Vec<&IndexedPlacedShape> = placed
+        .iter()
+        .filter(|existing| !aabb_clear(candidate_bounds, existing.bounds, clearance))
+        .collect();
+    let candidate_aabb_is_exact = footprint_matches_bounds(&transformed, candidate_bounds);
+    if overlapping.is_empty()
+        || (candidate_aabb_is_exact
+            && overlapping.iter().all(|existing| {
+                existing.aabb_is_exact
+                    && rectangle_distance(candidate_bounds, existing.bounds) > clearance
+            }))
+    {
+        AabbPrefilter::Clear(transformed)
+    } else if candidate_aabb_is_exact
+        && overlapping.iter().any(|existing| {
+            existing.aabb_is_exact
+                && rectangle_distance(candidate_bounds, existing.bounds) <= clearance
+        })
+    {
+        AabbPrefilter::Reject
+    } else {
+        AabbPrefilter::NeedsExact(transformed)
+    }
+}
+
+fn aabb_clear(left: Rect<f64>, right: Rect<f64>, clearance: f64) -> bool {
+    left.max().x + clearance < right.min().x
+        || right.max().x + clearance < left.min().x
+        || left.max().y + clearance < right.min().y
+        || right.max().y + clearance < left.min().y
+}
+
+fn rectangle_distance(left: Rect<f64>, right: Rect<f64>) -> f64 {
+    let x_gap = if left.max().x < right.min().x {
+        right.min().x - left.max().x
+    } else if right.max().x < left.min().x {
+        left.min().x - right.max().x
+    } else {
+        0.0
+    };
+    let y_gap = if left.max().y < right.min().y {
+        right.min().y - left.max().y
+    } else if right.max().y < left.min().y {
+        left.min().y - right.max().y
+    } else {
+        0.0
+    };
+
+    x_gap.hypot(y_gap)
+}
+
+fn generate_candidates(
+    bed: Bed,
+    spacing: f64,
+    placed: &[PlacedShape],
+    candidate: &MultiPolygon<f64>,
+    angle_degrees: u16,
+) -> Vec<Candidate> {
+    let clearance = required_clearance(spacing);
+    let seed_clearance = clearance + CANDIDATE_QUANTIZATION_STEP;
+    let Some(candidate_bounds) = transform(
+        candidate,
+        Placement {
+            part_index: 0,
+            x: 0.0,
+            y: 0.0,
+            rotation_degrees: angle_degrees,
+        },
+    )
+    .bounding_rect() else {
+        return vec![];
+    };
+
+    let mut xs = vec![
+        seed_clearance - candidate_bounds.min().x,
+        bed.width - seed_clearance - candidate_bounds.max().x,
+    ];
+    let mut ys = vec![
+        seed_clearance - candidate_bounds.min().y,
+        bed.height - seed_clearance - candidate_bounds.max().y,
+    ];
+
+    for placed_shape in placed {
+        let placed = transform(&placed_shape.footprint, placed_shape.placement);
+        for anchor in ring_anchors(&placed) {
+            for corner_x in [candidate_bounds.min().x, candidate_bounds.max().x] {
+                xs.push(anchor.x - corner_x - seed_clearance);
+                xs.push(anchor.x - corner_x + seed_clearance);
+            }
+            for corner_y in [candidate_bounds.min().y, candidate_bounds.max().y] {
+                ys.push(anchor.y - corner_y - seed_clearance);
+                ys.push(anchor.y - corner_y + seed_clearance);
+            }
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for x in xs {
+        for y in &ys {
+            let candidate = Candidate {
+                x: quantize(x),
+                y: quantize(*y),
+                angle_degrees,
+            };
+            if candidate.x.is_finite()
+                && candidate.y.is_finite()
+                && candidate.x >= 0.0
+                && candidate.y >= 0.0
+                && candidate.x <= bed.width
+                && candidate.y <= bed.height
+            {
+                candidates.push(candidate);
+            }
+        }
+    }
+
+    candidates.sort();
+    candidates.dedup();
+    candidates
+}
+
+fn exact_feasible_transformed(
+    bed: Bed,
+    spacing: f64,
+    placed: &[IndexedPlacedShape],
+    transformed: &MultiPolygon<f64>,
+) -> bool {
+    if !spacing.is_finite() || spacing < 0.0 {
+        return false;
+    }
+
+    let clearance = required_clearance(spacing);
+    if !inside_bed_with_clearance(bed, transformed, clearance) {
+        return false;
+    }
+    let Some(candidate_bounds) = transformed.bounding_rect() else {
+        return false;
+    };
+
+    placed
+        .iter()
+        .filter(|existing| !aabb_clear(candidate_bounds, existing.bounds, clearance))
+        .all(|existing| clear_of(transformed, &existing.footprint, clearance))
+}
+
+fn clear_of(left: &MultiPolygon<f64>, right: &MultiPolygon<f64>, clearance: f64) -> bool {
+    if left.intersects(right) {
+        return false;
+    }
+    multi_polygon_distance(left, right) > clearance
+}
+
+fn multi_polygon_distance(left: &MultiPolygon<f64>, right: &MultiPolygon<f64>) -> f64 {
+    left.0
+        .iter()
+        .flat_map(|left_polygon| {
+            right
+                .0
+                .iter()
+                .map(move |right_polygon| Euclidean.distance(left_polygon, right_polygon))
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn inside_bed_with_clearance(bed: Bed, shape: &MultiPolygon<f64>, clearance: f64) -> bool {
+    let Some(bounds) = shape.bounding_rect() else {
+        return false;
+    };
+    bounds.min().x > clearance
+        && bounds.min().y > clearance
+        && bounds.max().x < bed.width - clearance
+        && bounds.max().y < bed.height - clearance
+}
+
+fn footprint_matches_bounds(shape: &MultiPolygon<f64>, bounds: Rect<f64>) -> bool {
+    if shape.0.len() != 1 {
+        return false;
+    }
+    let polygon = &shape.0[0];
+    if !polygon.interiors().is_empty() {
+        return false;
+    }
+
+    let mut coords = open_ring_coords(polygon.exterior());
+    coords.sort_by(|left, right| {
+        left.x
+            .total_cmp(&right.x)
+            .then_with(|| left.y.total_cmp(&right.y))
+    });
+    coords.dedup_by(|left, right| approx_eq(left.x, right.x) && approx_eq(left.y, right.y));
+
+    let expected = [
+        Coord {
+            x: bounds.min().x,
+            y: bounds.min().y,
+        },
+        Coord {
+            x: bounds.min().x,
+            y: bounds.max().y,
+        },
+        Coord {
+            x: bounds.max().x,
+            y: bounds.min().y,
+        },
+        Coord {
+            x: bounds.max().x,
+            y: bounds.max().y,
+        },
+    ];
+
+    coords.len() == expected.len()
+        && coords.iter().zip(expected).all(|(actual, expected)| {
+            approx_eq(actual.x, expected.x) && approx_eq(actual.y, expected.y)
+        })
+}
+
+fn approx_eq(left: f64, right: f64) -> bool {
+    (left - right).abs() <= CANDIDATE_QUANTIZATION_STEP
+}
+
+fn ring_anchors(shape: &MultiPolygon<f64>) -> Vec<Coord<f64>> {
+    let mut anchors = Vec::new();
+    for polygon in &shape.0 {
+        anchors.extend(open_ring_coords(polygon.exterior()));
+        for ring in polygon.interiors() {
+            anchors.extend(open_ring_coords(ring));
+        }
+    }
+    anchors
+}
+
+fn transform(shape: &MultiPolygon<f64>, placement: Placement) -> MultiPolygon<f64> {
+    let rotated = MultiPolygon(
+        shape
+            .0
+            .iter()
+            .map(|polygon| {
+                Polygon::new(
+                    rotate_ring(polygon.exterior(), placement.rotation_degrees),
+                    polygon
+                        .interiors()
+                        .iter()
+                        .map(|ring| rotate_ring(ring, placement.rotation_degrees))
+                        .collect(),
+                )
+            })
+            .collect(),
+    );
+
+    let Some(rotated_bounds) = rotated.bounding_rect() else {
+        return rotated;
+    };
+    let dx = placement.x - rotated_bounds.min().x;
+    let dy = placement.y - rotated_bounds.min().y;
+
+    MultiPolygon(
+        rotated
+            .0
+            .iter()
+            .map(|polygon| {
+                Polygon::new(
+                    translate_ring(polygon.exterior(), dx, dy),
+                    polygon
+                        .interiors()
+                        .iter()
+                        .map(|ring| translate_ring(ring, dx, dy))
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn rotate_ring(ring: &LineString<f64>, angle_degrees: u16) -> LineString<f64> {
+    let angle = (angle_degrees as f64).to_radians();
+    let (sin, cos) = angle.sin_cos();
+    LineString::new(
+        ring.0
+            .iter()
+            .map(|coord| Coord {
+                x: coord.x * cos - coord.y * sin,
+                y: coord.x * sin + coord.y * cos,
+            })
+            .collect(),
+    )
+}
+
+fn translate_ring(ring: &LineString<f64>, dx: f64, dy: f64) -> LineString<f64> {
+    LineString::new(
+        ring.0
+            .iter()
+            .map(|coord| Coord {
+                x: coord.x + dx,
+                y: coord.y + dy,
+            })
+            .collect(),
+    )
+}
+
+fn required_clearance(spacing: f64) -> f64 {
+    spacing + GEOMETRY_CLEARANCE_EPSILON
+}
+
+fn utilization(plate: &Plate, parts: &[PackablePart], printer: &PrinterProfile) -> f64 {
+    let used = plate
+        .placements
+        .iter()
+        .map(|placement| parts[placement.part_index].footprint.area)
+        .sum::<f64>();
+    used / (printer.bed.x * printer.bed.y)
+}
