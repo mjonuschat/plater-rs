@@ -1,7 +1,8 @@
 use std::cmp::Ordering;
 
 use geo::{
-    BoundingRect, Coord, Distance, Euclidean, Intersects, LineString, MultiPolygon, Polygon, Rect,
+    BoundingRect, Contains, Coord, Distance, Euclidean, Intersects, LineString, MultiPolygon,
+    Point, Polygon, Rect,
 };
 
 use crate::footprint::{
@@ -12,6 +13,7 @@ use crate::{
 };
 
 const AREA_CAPACITY_EPSILON: f64 = 0.000_001;
+const OCCUPANCY_GRID_CELL_SIZE: f64 = 1.0;
 
 #[derive(Debug, Clone, Copy)]
 struct Bed {
@@ -65,6 +67,270 @@ enum AabbPrefilter {
     NeedsExact(MultiPolygon<f64>),
 }
 
+#[derive(Debug, Clone, Copy)]
+struct NestOptions {
+    occupancy_grid: bool,
+}
+
+const DEFAULT_NEST_OPTIONS: NestOptions = NestOptions {
+    occupancy_grid: true,
+};
+
+#[derive(Debug, Clone, Default)]
+struct PlateCache {
+    indexed_placed: Vec<IndexedPlacedShape>,
+    occupancy_grids: Vec<OccupancyGridCache>,
+}
+
+impl PlateCache {
+    fn add_placement(&mut self, part: &PackablePart, placement: Placement) {
+        let Some(indexed) = indexed_placed_shape(part, placement) else {
+            return;
+        };
+        for grid in &mut self.occupancy_grids {
+            grid.rasterize_placed(&indexed);
+        }
+        self.indexed_placed.push(indexed);
+    }
+
+    fn ensure_occupancy_grid(&mut self, bed: Bed, spacing: f64, candidate_tolerance: f64) -> usize {
+        let spacing_bits = spacing.to_bits();
+        let candidate_tolerance_bits = candidate_tolerance.to_bits();
+        if let Some(index) = self.occupancy_grids.iter().position(|grid| {
+            grid.spacing_bits == spacing_bits
+                && grid.candidate_tolerance_bits == candidate_tolerance_bits
+        }) {
+            return index;
+        }
+
+        let grid = OccupancyGridCache::from_placed(
+            bed,
+            spacing,
+            candidate_tolerance,
+            &self.indexed_placed,
+        );
+        self.occupancy_grids.push(grid);
+        self.occupancy_grids.len() - 1
+    }
+}
+
+#[derive(Debug, Clone)]
+struct OccupancyGridCache {
+    width: usize,
+    height: usize,
+    cell_size: f64,
+    spacing: f64,
+    spacing_bits: u64,
+    candidate_tolerance: f64,
+    candidate_tolerance_bits: u64,
+    cells: Vec<u64>,
+}
+
+impl OccupancyGridCache {
+    fn from_placed(
+        bed: Bed,
+        spacing: f64,
+        candidate_tolerance: f64,
+        placed: &[IndexedPlacedShape],
+    ) -> Self {
+        let width = (bed.width / OCCUPANCY_GRID_CELL_SIZE).ceil().max(0.0) as usize;
+        let height = (bed.height / OCCUPANCY_GRID_CELL_SIZE).ceil().max(0.0) as usize;
+        let cell_words = width.saturating_mul(height).div_ceil(64);
+        let mut grid = Self {
+            width,
+            height,
+            cell_size: OCCUPANCY_GRID_CELL_SIZE,
+            spacing,
+            spacing_bits: spacing.to_bits(),
+            candidate_tolerance,
+            candidate_tolerance_bits: candidate_tolerance.to_bits(),
+            cells: vec![0; cell_words],
+        };
+        for placed in placed {
+            grid.rasterize_placed(placed);
+        }
+        grid
+    }
+
+    fn rasterize_placed(&mut self, placed: &IndexedPlacedShape) {
+        if self.width == 0 || self.height == 0 {
+            return;
+        }
+
+        let clearance = required_item_clearance(
+            self.spacing,
+            self.candidate_tolerance,
+            placed.simplification_tolerance,
+        );
+        let min_col = self.clamped_floor_col(placed.bounds.min().x - clearance);
+        let max_col = self.clamped_ceil_col(placed.bounds.max().x + clearance);
+        let min_row = self.clamped_floor_row(placed.bounds.min().y - clearance);
+        let max_row = self.clamped_ceil_row(placed.bounds.max().y + clearance);
+
+        for row in min_row..max_row {
+            for col in min_col..max_col {
+                if self.cell_is_inside_forbidden_region(col, row, &placed.footprint, clearance) {
+                    self.set(col, row);
+                }
+            }
+        }
+    }
+
+    fn fast_reject(&self, stamp: &CandidateStamp, x: f64, y: f64) -> bool {
+        stamp.points.iter().any(|point| {
+            let world_x = x + point.x;
+            let world_y = y + point.y;
+            self.is_set_at_world_point(world_x, world_y)
+        })
+    }
+
+    fn cell_is_inside_forbidden_region(
+        &self,
+        col: usize,
+        row: usize,
+        footprint: &MultiPolygon<f64>,
+        clearance: f64,
+    ) -> bool {
+        let cell = self.cell_polygon(col, row);
+        if footprint.contains(&cell) {
+            return true;
+        }
+
+        let half_diagonal = self.cell_size * 2.0_f64.sqrt() / 2.0;
+        if clearance <= half_diagonal {
+            return false;
+        }
+
+        let center = self.cell_center(col, row);
+        Euclidean.distance(&center, footprint) <= clearance - half_diagonal
+    }
+
+    fn cell_polygon(&self, col: usize, row: usize) -> Polygon<f64> {
+        let min_x = col as f64 * self.cell_size;
+        let min_y = row as f64 * self.cell_size;
+        let max_x = min_x + self.cell_size;
+        let max_y = min_y + self.cell_size;
+        Polygon::new(
+            LineString::new(vec![
+                Coord { x: min_x, y: min_y },
+                Coord { x: max_x, y: min_y },
+                Coord { x: max_x, y: max_y },
+                Coord { x: min_x, y: max_y },
+                Coord { x: min_x, y: min_y },
+            ]),
+            vec![],
+        )
+    }
+
+    fn cell_center(&self, col: usize, row: usize) -> Point<f64> {
+        Point::new(
+            (col as f64 + 0.5) * self.cell_size,
+            (row as f64 + 0.5) * self.cell_size,
+        )
+    }
+
+    fn is_set_at_world_point(&self, x: f64, y: f64) -> bool {
+        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+            return false;
+        }
+        let col = (x / self.cell_size).floor() as usize;
+        let row = (y / self.cell_size).floor() as usize;
+        if col >= self.width || row >= self.height {
+            return false;
+        }
+        self.is_set(col, row)
+    }
+
+    fn set(&mut self, col: usize, row: usize) {
+        let bit_index = row * self.width + col;
+        self.cells[bit_index / 64] |= 1_u64 << (bit_index % 64);
+    }
+
+    fn is_set(&self, col: usize, row: usize) -> bool {
+        let bit_index = row * self.width + col;
+        (self.cells[bit_index / 64] & (1_u64 << (bit_index % 64))) != 0
+    }
+
+    fn clamped_floor_col(&self, value: f64) -> usize {
+        if !value.is_finite() || value <= 0.0 {
+            return 0;
+        }
+        ((value / self.cell_size).floor() as usize).min(self.width)
+    }
+
+    fn clamped_ceil_col(&self, value: f64) -> usize {
+        if !value.is_finite() || value <= 0.0 {
+            return 0;
+        }
+        ((value / self.cell_size).ceil() as usize).min(self.width)
+    }
+
+    fn clamped_floor_row(&self, value: f64) -> usize {
+        if !value.is_finite() || value <= 0.0 {
+            return 0;
+        }
+        ((value / self.cell_size).floor() as usize).min(self.height)
+    }
+
+    fn clamped_ceil_row(&self, value: f64) -> usize {
+        if !value.is_finite() || value <= 0.0 {
+            return 0;
+        }
+        ((value / self.cell_size).ceil() as usize).min(self.height)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CandidateStamp {
+    points: Vec<Coord<f64>>,
+}
+
+impl CandidateStamp {
+    fn new(shape: &MultiPolygon<f64>, angle_degrees: u16, cell_size: f64) -> Option<Self> {
+        let transformed = transform(
+            shape,
+            Placement {
+                part_index: 0,
+                x: 0.0,
+                y: 0.0,
+                rotation_degrees: angle_degrees,
+            },
+        );
+        let bounds = transformed.bounding_rect()?;
+        let min_col = (bounds.min().x / cell_size).floor().max(0.0) as usize;
+        let max_col = (bounds.max().x / cell_size).ceil().max(0.0) as usize;
+        let min_row = (bounds.min().y / cell_size).floor().max(0.0) as usize;
+        let max_row = (bounds.max().y / cell_size).ceil().max(0.0) as usize;
+        let mut points = Vec::new();
+        for row in min_row..max_row {
+            for col in min_col..max_col {
+                let point = Point::new(
+                    (col as f64 + 0.5) * cell_size,
+                    (row as f64 + 0.5) * cell_size,
+                );
+                if transformed.contains(&point) {
+                    points.push(Coord {
+                        x: point.x(),
+                        y: point.y(),
+                    });
+                }
+            }
+        }
+        Some(Self { points })
+    }
+}
+
+struct PlacementSearch<'a> {
+    plate: &'a Plate,
+    bed: Bed,
+    spacing: f64,
+    rotation_step: PlacementRotationStep,
+    parts: &'a [PackablePart],
+    part_index: usize,
+    plate_cache: &'a mut PlateCache,
+    options: NestOptions,
+}
+
 /// Packs requested part instances onto deterministic one-or-more plates.
 pub fn nest_parts(
     printer: &PrinterProfile,
@@ -85,6 +351,26 @@ pub fn nest_parts_with_progress(
     instances: &[usize],
     progress: &(dyn Fn(PackProgress) + Sync),
 ) -> Result<Vec<Plate>, PackError> {
+    nest_parts_with_progress_options(
+        printer,
+        spacing,
+        rotation_step,
+        parts,
+        instances,
+        progress,
+        DEFAULT_NEST_OPTIONS,
+    )
+}
+
+fn nest_parts_with_progress_options(
+    printer: &PrinterProfile,
+    spacing: f64,
+    rotation_step: PlacementRotationStep,
+    parts: &[PackablePart],
+    instances: &[usize],
+    progress: &(dyn Fn(PackProgress) + Sync),
+    options: NestOptions,
+) -> Result<Vec<Plate>, PackError> {
     let bed = Bed {
         width: printer.bed.x,
         height: printer.bed.y,
@@ -94,6 +380,7 @@ pub fn nest_parts_with_progress(
     let total_instances = ordered.len();
 
     let mut plates: Vec<Plate> = Vec::new();
+    let mut plate_caches: Vec<PlateCache> = Vec::new();
     for (instance_index, part_index) in ordered.into_iter().enumerate() {
         progress(PackProgress::PlacementStarted {
             current: instance_index + 1,
@@ -102,13 +389,22 @@ pub fn nest_parts_with_progress(
         });
 
         let mut selected = None;
-        for plate in &plates {
+        for plate_offset in 0..plates.len() {
+            let plate = &plates[plate_offset];
             if !plate_has_area_capacity(plate, parts, part_index, bed) {
                 continue;
             }
-            if let Some(placement) =
-                best_placement_on_plate(plate, bed, spacing, rotation_step, parts, part_index)
-            {
+            let plate_cache = &mut plate_caches[plate_offset];
+            if let Some(placement) = best_placement_on_plate(PlacementSearch {
+                plate,
+                bed,
+                spacing,
+                rotation_step,
+                parts,
+                part_index,
+                plate_cache,
+                options,
+            }) {
                 selected = Some((plate.index, placement));
                 break;
             }
@@ -121,6 +417,7 @@ pub fn nest_parts_with_progress(
                 .expect("selected plate must still exist");
             plate.placements.push(placement);
             plate.utilization = utilization(plate, parts, printer);
+            plate_caches[plate_index - 1].add_placement(&parts[part_index], placement);
             continue;
         }
 
@@ -129,14 +426,25 @@ pub fn nest_parts_with_progress(
             placements: Vec::new(),
             utilization: 0.0,
         };
-        let placement =
-            best_placement_on_plate(&plate, bed, spacing, rotation_step, parts, part_index)
-                .ok_or_else(|| PackError::PartDoesNotFit {
-                    part: parts[part_index].display_name.clone(),
-                })?;
+        let mut plate_cache = PlateCache::default();
+        let placement = best_placement_on_plate(PlacementSearch {
+            plate: &plate,
+            bed,
+            spacing,
+            rotation_step,
+            parts,
+            part_index,
+            plate_cache: &mut plate_cache,
+            options,
+        })
+        .ok_or_else(|| PackError::PartDoesNotFit {
+            part: parts[part_index].display_name.clone(),
+        })?;
         plate.placements.push(placement);
         plate.utilization = utilization(&plate, parts, printer);
+        plate_cache.add_placement(&parts[part_index], placement);
         plates.push(plate);
+        plate_caches.push(plate_cache);
     }
 
     Ok(plates)
@@ -153,21 +461,33 @@ fn compare_instances(parts: &[PackablePart], left: usize, right: usize) -> Order
         .then_with(|| left_part.source.cmp(&right_part.source))
 }
 
-fn best_placement_on_plate(
-    plate: &Plate,
-    bed: Bed,
-    spacing: f64,
-    rotation_step: PlacementRotationStep,
-    parts: &[PackablePart],
-    part_index: usize,
-) -> Option<Placement> {
+fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Placement> {
+    let PlacementSearch {
+        plate,
+        bed,
+        spacing,
+        rotation_step,
+        parts,
+        part_index,
+        plate_cache,
+        options,
+    } = search;
+
     let placed_shapes = placed_shapes(plate, parts);
-    let indexed_placed = index_placed_shapes(&placed_shapes);
+    debug_assert_eq!(placed_shapes.len(), plate_cache.indexed_placed.len());
+
     let candidate_shape = &parts[part_index].footprint.occupied;
     let candidate_tolerance = parts[part_index].footprint.simplification_tolerance;
+    let occupancy_grid_index = options
+        .occupancy_grid
+        .then(|| plate_cache.ensure_occupancy_grid(bed, spacing, candidate_tolerance));
+    let indexed_placed = &plate_cache.indexed_placed;
+    let occupancy_grid = occupancy_grid_index.map(|index| &plate_cache.occupancy_grids[index]);
     let mut best: Option<(Placement, Rect<f64>)> = None;
 
     for angle_degrees in rotation_step.angles() {
+        let candidate_stamp = occupancy_grid
+            .and_then(|grid| CandidateStamp::new(candidate_shape, angle_degrees, grid.cell_size));
         let candidates = generate_candidates(
             bed,
             spacing,
@@ -176,6 +496,7 @@ fn best_placement_on_plate(
             candidate_tolerance,
             angle_degrees,
         );
+
         for candidate in candidates {
             let placement = Placement {
                 part_index,
@@ -195,19 +516,35 @@ fn best_placement_on_plate(
                 bed,
                 spacing,
                 candidate_tolerance,
-                &indexed_placed,
+                indexed_placed,
                 transformed,
                 bounds,
             ) {
                 AabbPrefilter::Reject => false,
                 AabbPrefilter::Clear(_) => true,
-                AabbPrefilter::NeedsExact(transformed) => exact_feasible_transformed(
-                    bed,
-                    spacing,
-                    candidate_tolerance,
-                    &indexed_placed,
-                    &transformed,
-                ),
+                AabbPrefilter::NeedsExact(transformed) => {
+                    if let (Some(grid), Some(stamp)) = (occupancy_grid, candidate_stamp.as_ref()) {
+                        if grid.fast_reject(stamp, placement.x, placement.y) {
+                            false
+                        } else {
+                            exact_feasible_transformed(
+                                bed,
+                                spacing,
+                                candidate_tolerance,
+                                indexed_placed,
+                                &transformed,
+                            )
+                        }
+                    } else {
+                        exact_feasible_transformed(
+                            bed,
+                            spacing,
+                            candidate_tolerance,
+                            indexed_placed,
+                            &transformed,
+                        )
+                    }
+                }
             };
             if !feasible {
                 continue;
@@ -264,21 +601,28 @@ fn compare_placement_key(
         .then_with(|| left.rotation_degrees.cmp(&right.rotation_degrees))
 }
 
-fn index_placed_shapes(placed: &[PlacedShape]) -> Vec<IndexedPlacedShape> {
-    placed
-        .iter()
-        .filter_map(|placed| {
-            let footprint = transform(&placed.footprint, placed.placement);
-            let bounds = footprint.bounding_rect()?;
-            let aabb_is_exact = footprint_matches_bounds(&footprint, bounds);
-            Some(IndexedPlacedShape {
-                footprint,
-                bounds,
-                aabb_is_exact,
-                simplification_tolerance: placed.simplification_tolerance,
-            })
-        })
-        .collect()
+fn indexed_placed_shape(part: &PackablePart, placement: Placement) -> Option<IndexedPlacedShape> {
+    indexed_placed_shape_from_parts(
+        &part.footprint.occupied,
+        placement,
+        part.footprint.simplification_tolerance,
+    )
+}
+
+fn indexed_placed_shape_from_parts(
+    footprint: &MultiPolygon<f64>,
+    placement: Placement,
+    simplification_tolerance: f64,
+) -> Option<IndexedPlacedShape> {
+    let footprint = transform(footprint, placement);
+    let bounds = footprint.bounding_rect()?;
+    let aabb_is_exact = footprint_matches_bounds(&footprint, bounds);
+    Some(IndexedPlacedShape {
+        footprint,
+        bounds,
+        aabb_is_exact,
+        simplification_tolerance,
+    })
 }
 
 fn aabb_prefilter(
@@ -786,6 +1130,108 @@ mod tests {
         assert!(!plate_has_area_capacity(&plate, &parts, 2, bed));
     }
 
+    #[test]
+    fn occupancy_grid_rejects_candidate_with_inner_overlap() {
+        let placed = IndexedPlacedShape {
+            footprint: MultiPolygon(vec![rectangle(0.0, 0.0, 20.0, 20.0)]),
+            bounds: Rect::new(Coord { x: 0.0, y: 0.0 }, Coord { x: 20.0, y: 20.0 }),
+            aabb_is_exact: true,
+            simplification_tolerance: 0.0,
+        };
+        let candidate = MultiPolygon(vec![rectangle(0.0, 0.0, 10.0, 10.0)]);
+        let cache = OccupancyGridCache::from_placed(
+            Bed {
+                width: 40.0,
+                height: 40.0,
+            },
+            1.0,
+            0.0,
+            &[placed],
+        );
+        let stamp = CandidateStamp::new(&candidate, 0, 1.0).unwrap();
+
+        assert!(cache.fast_reject(&stamp, 5.0, 5.0));
+    }
+
+    #[test]
+    fn occupancy_grid_does_not_reject_boundary_ambiguous_candidate() {
+        let placed = IndexedPlacedShape {
+            footprint: MultiPolygon(vec![rectangle(0.0, 0.0, 20.0, 20.0)]),
+            bounds: Rect::new(Coord { x: 0.0, y: 0.0 }, Coord { x: 20.0, y: 20.0 }),
+            aabb_is_exact: true,
+            simplification_tolerance: 0.0,
+        };
+        let candidate = MultiPolygon(vec![rectangle(0.0, 0.0, 10.0, 10.0)]);
+        let cache = OccupancyGridCache::from_placed(
+            Bed {
+                width: 40.0,
+                height: 40.0,
+            },
+            1.0,
+            0.0,
+            &[placed],
+        );
+        let stamp = CandidateStamp::new(&candidate, 0, 1.0).unwrap();
+
+        assert!(!cache.fast_reject(&stamp, 20.5, 0.0));
+    }
+
+    #[test]
+    fn occupancy_grid_preserves_pack_result() {
+        let parts = vec![
+            test_part(
+                "large",
+                MultiPolygon(vec![rectangle(0.0, 0.0, 24.0, 18.0)]),
+                432.0,
+            ),
+            test_part(
+                "medium",
+                MultiPolygon(vec![rectangle(0.0, 0.0, 16.0, 16.0)]),
+                256.0,
+            ),
+            test_part(
+                "small",
+                MultiPolygon(vec![rectangle(0.0, 0.0, 8.0, 8.0)]),
+                64.0,
+            ),
+        ];
+        let printer = PrinterProfile {
+            name: "test".to_owned(),
+            bed: crate::BedSize { x: 50.0, y: 50.0 },
+        };
+        let instances = [0, 0, 1, 1, 2, 2, 2, 2];
+
+        let with_grid = nest_parts_with_progress_options(
+            &printer,
+            0.5,
+            PlacementRotationStep::Ninety,
+            &parts,
+            &instances,
+            &|_| {},
+            NestOptions {
+                occupancy_grid: true,
+            },
+        )
+        .unwrap();
+        let without_grid = nest_parts_with_progress_options(
+            &printer,
+            0.5,
+            PlacementRotationStep::Ninety,
+            &parts,
+            &instances,
+            &|_| {},
+            NestOptions {
+                occupancy_grid: false,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            placement_signature(&with_grid),
+            placement_signature(&without_grid)
+        );
+    }
+
     fn part_with_area(name: &str, area: f64) -> PackablePart {
         PackablePart {
             display_name: name.to_owned(),
@@ -799,6 +1245,58 @@ mod tests {
                 simplification_tolerance: 0.0,
             },
         }
+    }
+
+    fn rectangle(x: f64, y: f64, width: f64, height: f64) -> Polygon<f64> {
+        Polygon::new(
+            LineString::new(vec![
+                Coord { x, y },
+                Coord { x: x + width, y },
+                Coord {
+                    x: x + width,
+                    y: y + height,
+                },
+                Coord { x, y: y + height },
+                Coord { x, y },
+            ]),
+            vec![],
+        )
+    }
+
+    fn test_part(name: &str, occupied: MultiPolygon<f64>, area: f64) -> PackablePart {
+        let island_count = occupied.0.len();
+        PackablePart {
+            display_name: name.to_owned(),
+            source: crate::PartSource::Path(format!("{name}.stl").into()),
+            mesh: crate::Mesh { triangles: vec![] },
+            footprint: crate::Footprint {
+                occupied,
+                area,
+                island_count,
+                canonical_fingerprint: name.to_owned(),
+                simplification_tolerance: 0.0,
+            },
+        }
+    }
+
+    fn placement_signature(plates: &[Plate]) -> Vec<Vec<(usize, f64, f64, u16)>> {
+        plates
+            .iter()
+            .map(|plate| {
+                plate
+                    .placements
+                    .iter()
+                    .map(|placement| {
+                        (
+                            placement.part_index,
+                            placement.x,
+                            placement.y,
+                            placement.rotation_degrees,
+                        )
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     fn subdivided_rectangle(
