@@ -160,30 +160,35 @@ fn best_placement_on_plate(
     let mut best: Option<(Placement, Rect<f64>)> = None;
 
     for angle_degrees in rotation_step.angles() {
-        for candidate in
-            generate_candidates(bed, spacing, &placed_shapes, candidate_shape, angle_degrees)
-        {
-            let transformed =
-                match aabb_prefilter(bed, spacing, &indexed_placed, candidate_shape, candidate) {
-                    AabbPrefilter::Reject => continue,
-                    AabbPrefilter::Clear(transformed) => transformed,
-                    AabbPrefilter::NeedsExact(transformed) => {
-                        if exact_feasible_transformed(bed, spacing, &indexed_placed, &transformed) {
-                            transformed
-                        } else {
-                            continue;
-                        }
-                    }
-                };
-            let Some(bounds) = transformed.bounding_rect() else {
-                continue;
-            };
+        let candidates =
+            generate_candidates(bed, spacing, &placed_shapes, candidate_shape, angle_degrees);
+        for candidate in candidates {
             let placement = Placement {
                 part_index,
                 x: candidate.x,
                 y: candidate.y,
                 rotation_degrees: candidate.angle_degrees,
             };
+            let transformed = transform(candidate_shape, placement);
+            let Some(bounds) = transformed.bounding_rect() else {
+                continue;
+            };
+            if !placement_can_improve_best(bounds, placement, best) {
+                continue;
+            }
+
+            let feasible = match aabb_prefilter(bed, spacing, &indexed_placed, transformed, bounds)
+            {
+                AabbPrefilter::Reject => false,
+                AabbPrefilter::Clear(_) => true,
+                AabbPrefilter::NeedsExact(transformed) => {
+                    exact_feasible_transformed(bed, spacing, &indexed_placed, &transformed)
+                }
+            };
+            if !feasible {
+                continue;
+            }
+
             if best.as_ref().is_none_or(|(current, current_bounds)| {
                 compare_placement_key(bounds, placement, *current_bounds, *current)
                     == Ordering::Less
@@ -194,6 +199,17 @@ fn best_placement_on_plate(
     }
 
     best.map(|(placement, _)| placement)
+}
+
+fn placement_can_improve_best(
+    candidate_bounds: Rect<f64>,
+    candidate: Placement,
+    best: Option<(Placement, Rect<f64>)>,
+) -> bool {
+    best.is_none_or(|(current, current_bounds)| {
+        compare_placement_key(candidate_bounds, candidate, current_bounds, current)
+            == Ordering::Less
+    })
 }
 
 fn placed_shapes(plate: &Plate, parts: &[PackablePart]) -> Vec<PlacedShape> {
@@ -241,23 +257,13 @@ fn aabb_prefilter(
     bed: Bed,
     spacing: f64,
     placed: &[IndexedPlacedShape],
-    candidate: &MultiPolygon<f64>,
-    candidate_placement: Candidate,
+    transformed: MultiPolygon<f64>,
+    candidate_bounds: Rect<f64>,
 ) -> AabbPrefilter {
     let clearance = required_clearance(spacing);
-    let placement = Placement {
-        part_index: 0,
-        x: candidate_placement.x,
-        y: candidate_placement.y,
-        rotation_degrees: candidate_placement.angle_degrees,
-    };
-    let transformed = transform(candidate, placement);
     if !inside_bed_with_clearance(bed, &transformed, clearance) {
         return AabbPrefilter::Reject;
     }
-    let Some(candidate_bounds) = transformed.bounding_rect() else {
-        return AabbPrefilter::Reject;
-    };
 
     let overlapping: Vec<&IndexedPlacedShape> = placed
         .iter()
@@ -332,45 +338,48 @@ fn generate_candidates(
         return vec![];
     };
 
-    let mut xs = vec![
+    let bed_xs = [
         seed_clearance - candidate_bounds.min().x,
         bed.width - seed_clearance - candidate_bounds.max().x,
     ];
-    let mut ys = vec![
+    let bed_ys = [
         seed_clearance - candidate_bounds.min().y,
         bed.height - seed_clearance - candidate_bounds.max().y,
     ];
 
-    for placed_shape in placed {
-        let placed = transform(&placed_shape.footprint, placed_shape.placement);
-        for anchor in ring_anchors(&placed) {
-            for corner_x in [candidate_bounds.min().x, candidate_bounds.max().x] {
-                xs.push(anchor.x - corner_x - seed_clearance);
-                xs.push(anchor.x - corner_x + seed_clearance);
-            }
-            for corner_y in [candidate_bounds.min().y, candidate_bounds.max().y] {
-                ys.push(anchor.y - corner_y - seed_clearance);
-                ys.push(anchor.y - corner_y + seed_clearance);
-            }
+    let mut candidates = Vec::new();
+    for x in bed_xs {
+        for y in bed_ys {
+            push_candidate(&mut candidates, bed, x, y, angle_degrees);
         }
     }
 
-    let mut candidates = Vec::new();
-    for x in xs {
-        for y in &ys {
-            let candidate = Candidate {
-                x: quantize(x),
-                y: quantize(*y),
-                angle_degrees,
-            };
-            if candidate.x.is_finite()
-                && candidate.y.is_finite()
-                && candidate.x >= 0.0
-                && candidate.y >= 0.0
-                && candidate.x <= bed.width
-                && candidate.y <= bed.height
-            {
-                candidates.push(candidate);
+    for placed_shape in placed {
+        let placed = transform(&placed_shape.footprint, placed_shape.placement);
+        for anchor in ring_anchors(&placed) {
+            let mut anchor_xs = Vec::with_capacity(4);
+            for corner_x in [candidate_bounds.min().x, candidate_bounds.max().x] {
+                anchor_xs.push(anchor.x - corner_x - seed_clearance);
+                anchor_xs.push(anchor.x - corner_x + seed_clearance);
+            }
+            let mut anchor_ys = Vec::with_capacity(4);
+            for corner_y in [candidate_bounds.min().y, candidate_bounds.max().y] {
+                anchor_ys.push(anchor.y - corner_y - seed_clearance);
+                anchor_ys.push(anchor.y - corner_y + seed_clearance);
+            }
+
+            for x in &anchor_xs {
+                for y in bed_ys {
+                    push_candidate(&mut candidates, bed, *x, y, angle_degrees);
+                }
+                for y in &anchor_ys {
+                    push_candidate(&mut candidates, bed, *x, *y, angle_degrees);
+                }
+            }
+            for x in bed_xs {
+                for y in &anchor_ys {
+                    push_candidate(&mut candidates, bed, x, *y, angle_degrees);
+                }
             }
         }
     }
@@ -378,6 +387,23 @@ fn generate_candidates(
     candidates.sort();
     candidates.dedup();
     candidates
+}
+
+fn push_candidate(candidates: &mut Vec<Candidate>, bed: Bed, x: f64, y: f64, angle_degrees: u16) {
+    let candidate = Candidate {
+        x: quantize(x),
+        y: quantize(y),
+        angle_degrees,
+    };
+    if candidate.x.is_finite()
+        && candidate.y.is_finite()
+        && candidate.x >= 0.0
+        && candidate.y >= 0.0
+        && candidate.x <= bed.width
+        && candidate.y <= bed.height
+    {
+        candidates.push(candidate);
+    }
 }
 
 fn exact_feasible_transformed(
@@ -569,4 +595,108 @@ fn utilization(plate: &Plate, parts: &[PackablePart], printer: &PrinterProfile) 
         .map(|placement| parts[placement.part_index].footprint.area)
         .sum::<f64>();
     used / (printer.bed.x * printer.bed.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_generation_scales_linearly_with_anchor_count() {
+        let placed = PlacedShape {
+            footprint: subdivided_rectangle(60.0, 40.0, 100),
+            placement: Placement {
+                part_index: 0,
+                x: 20.0,
+                y: 20.0,
+                rotation_degrees: 0,
+            },
+        };
+        let candidate = subdivided_rectangle(10.0, 10.0, 1);
+        let anchor_count = ring_anchors(&transform(&placed.footprint, placed.placement)).len();
+
+        let candidates = generate_candidates(
+            Bed {
+                width: 150.0,
+                height: 150.0,
+            },
+            0.0,
+            &[placed],
+            &candidate,
+            0,
+        );
+
+        assert_eq!(anchor_count, 400);
+        assert!(
+            candidates.len() <= anchor_count * 40 + 4,
+            "generated {} candidates from {anchor_count} anchors",
+            candidates.len()
+        );
+    }
+
+    #[test]
+    fn candidate_key_rejects_placements_that_cannot_improve_current_best() {
+        let best = Placement {
+            part_index: 0,
+            x: 0.001,
+            y: 0.001,
+            rotation_degrees: 0,
+        };
+        let best_bounds = Rect::new(
+            Coord { x: 0.001, y: 0.001 },
+            Coord {
+                x: 10.001,
+                y: 10.001,
+            },
+        );
+        let worse = Placement {
+            part_index: 0,
+            x: 3.0,
+            y: 3.0,
+            rotation_degrees: 0,
+        };
+        let worse_bounds = Rect::new(Coord { x: 3.0, y: 3.0 }, Coord { x: 13.0, y: 13.0 });
+
+        assert!(!placement_can_improve_best(
+            worse_bounds,
+            worse,
+            Some((best, best_bounds))
+        ));
+        assert!(placement_can_improve_best(worse_bounds, worse, None));
+    }
+
+    fn subdivided_rectangle(
+        width: f64,
+        height: f64,
+        segments_per_side: usize,
+    ) -> MultiPolygon<f64> {
+        let mut coords = Vec::new();
+        for index in 0..segments_per_side {
+            coords.push(Coord {
+                x: width * index as f64 / segments_per_side as f64,
+                y: 0.0,
+            });
+        }
+        for index in 0..segments_per_side {
+            coords.push(Coord {
+                x: width,
+                y: height * index as f64 / segments_per_side as f64,
+            });
+        }
+        for index in (0..segments_per_side).rev() {
+            coords.push(Coord {
+                x: width * index as f64 / segments_per_side as f64,
+                y: height,
+            });
+        }
+        for index in (0..segments_per_side).rev() {
+            coords.push(Coord {
+                x: 0.0,
+                y: height * index as f64 / segments_per_side as f64,
+            });
+        }
+        coords.push(coords[0]);
+
+        MultiPolygon(vec![Polygon::new(LineString::new(coords), vec![])])
+    }
 }
