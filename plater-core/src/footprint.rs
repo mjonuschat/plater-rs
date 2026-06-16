@@ -1,6 +1,8 @@
 use geo::algorithm::unary_union;
 use geo::algorithm::winding_order::WindingOrder;
-use geo::{Area, Coord, LineString, MultiPolygon, Polygon, Simplify, Validation, Winding};
+use geo::{
+    Area, BoundingRect, Coord, LineString, MultiPolygon, Polygon, Simplify, Validation, Winding,
+};
 
 use crate::{Footprint, Mesh, PackError, PackWarning, Triangle};
 
@@ -12,6 +14,9 @@ pub const CANDIDATE_QUANTIZATION_STEP: f64 = GEOMETRY_CLEARANCE_EPSILON / 4.0;
 pub const FOOTPRINT_SIMPLIFICATION_TOLERANCE: f64 = 0.1;
 
 const PROJECTED_AREA_EPSILON: f64 = 0.000_001;
+const MICRO_HOLE_AREA_EPSILON: f64 =
+    FOOTPRINT_SIMPLIFICATION_TOLERANCE * FOOTPRINT_SIMPLIFICATION_TOLERANCE;
+const ARTIFACT_MAX_SPAN: f64 = FOOTPRINT_SIMPLIFICATION_TOLERANCE;
 
 /// Result of footprint extraction, including non-fatal diagnostics.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,21 +29,21 @@ pub struct FootprintResult {
 
 /// Extracts a topology-preserving XY occupied region from a loaded mesh.
 pub fn extract_footprint(part_name: &str, mesh: &Mesh) -> Result<FootprintResult, PackError> {
-    let original_occupied = projected_triangle_union(&mesh.triangles);
-    if original_occupied.0.is_empty() {
+    let union_occupied = projected_triangle_union(&mesh.triangles);
+    let cleaned_occupied = clean_union_artifacts(union_occupied);
+    if cleaned_occupied.0.is_empty() {
         return Err(PackError::EmptyFootprint {
             part: part_name.to_owned(),
         });
     }
 
-    let area = original_occupied.unsigned_area();
+    let (occupied, simplification_tolerance) = simplify_occupied(&cleaned_occupied);
+    let area = occupied.unsigned_area();
     if area <= PROJECTED_AREA_EPSILON {
         return Err(PackError::EmptyFootprint {
             part: part_name.to_owned(),
         });
     }
-
-    let (occupied, simplification_tolerance) = simplify_occupied(&original_occupied);
 
     let mut warnings = Vec::new();
     if occupied.0.len() > 1 {
@@ -117,6 +122,50 @@ fn projected_triangle_union(triangles: &[Triangle]) -> MultiPolygon<f64> {
     } else {
         unary_union(&polygons)
     }
+}
+
+fn clean_union_artifacts(shape: MultiPolygon<f64>) -> MultiPolygon<f64> {
+    MultiPolygon(
+        shape
+            .0
+            .into_iter()
+            .filter_map(clean_polygon_artifacts)
+            .collect(),
+    )
+}
+
+fn clean_polygon_artifacts(polygon: Polygon<f64>) -> Option<Polygon<f64>> {
+    if is_micro_exterior_artifact(&polygon) {
+        return None;
+    }
+
+    let (exterior, interiors) = polygon.into_inner();
+    let cleaned = Polygon::new(
+        exterior,
+        interiors
+            .into_iter()
+            .filter(|interior| !is_micro_hole_artifact(interior))
+            .collect(),
+    );
+
+    Some(cleaned)
+}
+
+fn is_micro_exterior_artifact(polygon: &Polygon<f64>) -> bool {
+    polygon.unsigned_area() <= PROJECTED_AREA_EPSILON && ring_fits_artifact_span(polygon.exterior())
+}
+
+fn is_micro_hole_artifact(interior: &LineString<f64>) -> bool {
+    let hole_area = Polygon::new(interior.clone(), vec![]).unsigned_area();
+    hole_area <= MICRO_HOLE_AREA_EPSILON && ring_fits_artifact_span(interior)
+}
+
+fn ring_fits_artifact_span(ring: &LineString<f64>) -> bool {
+    let Some(bounds) = ring.bounding_rect() else {
+        return true;
+    };
+
+    bounds.width() <= ARTIFACT_MAX_SPAN && bounds.height() <= ARTIFACT_MAX_SPAN
 }
 
 fn projected_triangle(triangle: &Triangle) -> Polygon<f64> {
@@ -208,4 +257,140 @@ fn format_coord(coord: Coord<f64>) -> String {
 pub(crate) fn quantize(value: f64) -> f64 {
     let quantized = (value / CANDIDATE_QUANTIZATION_STEP).round() * CANDIDATE_QUANTIZATION_STEP;
     if quantized == 0.0 { 0.0 } else { quantized }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wobbly_rectangle(width: f64, height: f64, segments_per_side: usize) -> Polygon<f64> {
+        let mut coords = Vec::new();
+        coords.push(Coord { x: 0.0, y: 0.0 });
+
+        for index in 1..segments_per_side {
+            coords.push(Coord {
+                x: width * index as f64 / segments_per_side as f64,
+                y: perpendicular_noise(index),
+            });
+        }
+        coords.push(Coord { x: width, y: 0.0 });
+
+        for index in 1..segments_per_side {
+            coords.push(Coord {
+                x: width + perpendicular_noise(index),
+                y: height * index as f64 / segments_per_side as f64,
+            });
+        }
+        coords.push(Coord {
+            x: width,
+            y: height,
+        });
+
+        for index in (1..segments_per_side).rev() {
+            coords.push(Coord {
+                x: width * index as f64 / segments_per_side as f64,
+                y: height + perpendicular_noise(index),
+            });
+        }
+        coords.push(Coord { x: 0.0, y: height });
+
+        for index in (1..segments_per_side).rev() {
+            coords.push(Coord {
+                x: perpendicular_noise(index),
+                y: height * index as f64 / segments_per_side as f64,
+            });
+        }
+        coords.push(Coord { x: 0.0, y: 0.0 });
+
+        Polygon::new(LineString::new(coords), vec![])
+    }
+
+    fn perpendicular_noise(index: usize) -> f64 {
+        if index.is_multiple_of(2) { 0.03 } else { -0.03 }
+    }
+
+    #[test]
+    fn simplification_ignores_zero_area_union_artifact_polygons() {
+        let occupied = MultiPolygon(vec![
+            wobbly_rectangle(40.0, 20.0, 80),
+            Polygon::new(
+                LineString::new(vec![
+                    Coord { x: 4.0, y: 4.0 },
+                    Coord {
+                        x: 4.000_000_1,
+                        y: 4.0,
+                    },
+                    Coord {
+                        x: 4.000_000_2,
+                        y: 4.0,
+                    },
+                    Coord { x: 4.0, y: 4.0 },
+                ]),
+                vec![],
+            ),
+        ]);
+
+        let cleaned = clean_union_artifacts(occupied);
+        let (simplified, tolerance) = simplify_occupied(&cleaned);
+
+        assert_eq!(tolerance, FOOTPRINT_SIMPLIFICATION_TOLERANCE);
+        assert_eq!(simplified.0.len(), 1);
+        assert!(
+            simplified.unsigned_area() > 790.0,
+            "simplified area was {}",
+            simplified.unsigned_area(),
+        );
+    }
+
+    #[test]
+    fn cleaning_preserves_long_degenerate_exterior_polygons() {
+        let occupied = MultiPolygon(vec![
+            wobbly_rectangle(40.0, 20.0, 80),
+            Polygon::new(
+                LineString::new(vec![
+                    Coord { x: 100.0, y: 4.0 },
+                    Coord { x: 120.0, y: 4.0 },
+                    Coord { x: 140.0, y: 4.0 },
+                    Coord { x: 100.0, y: 4.0 },
+                ]),
+                vec![],
+            ),
+        ]);
+
+        let cleaned = clean_union_artifacts(occupied);
+
+        assert_eq!(cleaned.0.len(), 2);
+    }
+
+    #[test]
+    fn simplification_ignores_micro_hole_artifact_rings() {
+        let exterior = wobbly_rectangle(40.0, 20.0, 80).into_inner().0;
+        let micro_hole = LineString::new(vec![
+            Coord { x: 10.0, y: 10.0 },
+            Coord { x: 10.03, y: 10.0 },
+            Coord { x: 10.03, y: 10.03 },
+            Coord { x: 10.0, y: 10.03 },
+            Coord { x: 10.0, y: 10.0 },
+        ]);
+        let real_hole = LineString::new(vec![
+            Coord { x: 20.0, y: 8.0 },
+            Coord { x: 24.0, y: 8.0 },
+            Coord { x: 24.0, y: 12.0 },
+            Coord { x: 20.0, y: 12.0 },
+            Coord { x: 20.0, y: 8.0 },
+        ]);
+        let occupied = MultiPolygon(vec![Polygon::new(exterior, vec![micro_hole, real_hole])]);
+
+        let cleaned = clean_union_artifacts(occupied);
+        let (simplified, tolerance) = simplify_occupied(&cleaned);
+
+        assert_eq!(tolerance, FOOTPRINT_SIMPLIFICATION_TOLERANCE);
+        assert_eq!(simplified.0.len(), 1);
+        assert_eq!(simplified.0[0].interiors().len(), 1);
+        assert!(
+            simplified.unsigned_area() < 790.0,
+            "real hole was removed from area {}",
+            simplified.unsigned_area(),
+        );
+    }
 }

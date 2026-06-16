@@ -1,4 +1,4 @@
-use geo::{Coord, Distance, Euclidean, LineString, MultiPolygon, Point, Polygon};
+use geo::{Area, Coord, Distance, Euclidean, LineString, MultiPolygon, Point, Polygon};
 use plater_core::{
     FOOTPRINT_SIMPLIFICATION_TOLERANCE, Mesh, PackWarning, Point3, Triangle, extract_footprint,
 };
@@ -124,6 +124,7 @@ fn extraction_simplifies_subdivided_footprint_with_directed_tolerance_bound() {
         "simplified footprint still has {} vertices",
         footprint_vertex_count(&result.footprint.occupied)
     );
+    assert!((result.footprint.area - result.footprint.occupied.unsigned_area()).abs() < 0.000_001);
     for triangle in &mesh.triangles {
         for vertex in triangle.vertices {
             let point = Point::new(vertex.x as f64, vertex.y as f64);
