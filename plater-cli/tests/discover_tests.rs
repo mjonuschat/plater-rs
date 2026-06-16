@@ -19,6 +19,10 @@ fn quantity_directive_is_strict_and_case_sensitive() {
     assert_eq!(parse_quantity_directive("gear_x12.stl").unwrap(), 12);
     assert_eq!(parse_quantity_directive("gear.stl").unwrap(), 1);
     assert_eq!(parse_quantity_directive("gear_X12.stl").unwrap(), 1);
+    assert_eq!(
+        parse_quantity_directive("BTT_xSB_PCB_Mount.stl").unwrap(),
+        1
+    );
     assert!(
         parse_quantity_directive("gear_x0.stl")
             .unwrap_err()
@@ -44,6 +48,22 @@ fn quantity_directive_is_strict_and_case_sensitive() {
             .to_string()
             .contains("exceeds maximum")
     );
+}
+
+#[test]
+fn middle_x_text_is_not_a_quantity_directive() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+
+    touch(&root.join("BTT_xSB_PCB_Mount.stl"));
+    touch(&root.join("spring_x2.stl"));
+
+    let parts = discover_set(&[root], &[], &[]).unwrap();
+
+    assert_eq!(parts[0].display_name, "BTT_xSB_PCB_Mount");
+    assert_eq!(parts[0].quantity, 1);
+    assert_eq!(parts[1].display_name, "spring");
+    assert_eq!(parts[1].quantity, 2);
 }
 
 #[test]

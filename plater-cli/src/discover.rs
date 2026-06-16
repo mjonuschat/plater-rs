@@ -95,38 +95,30 @@ pub fn discover_set(
 
 /// Parses the lowercase `_xN` quantity directive from a filename.
 ///
-/// Files without a directive have quantity `1`. `_x0`, malformed `_x`, multiple directives,
-/// integer overflow, and values above [`MAX_QUANTITY`] are rejected.
+/// Files without a terminal `_xN` suffix have quantity `1`. `_x0`, terminal `_x`, multiple
+/// numeric directives, integer overflow, and values above [`MAX_QUANTITY`] are rejected.
 pub fn parse_quantity_directive(file_name: &str) -> Result<usize> {
-    let bytes = file_name.as_bytes();
-    let mut matches = Vec::new();
-    let mut malformed = false;
+    let stem = Utf8Path::new(file_name).file_stem().unwrap_or(file_name);
+    let occurrences = quantity_occurrences(stem);
+    let terminal = occurrences
+        .iter()
+        .find(|occurrence| occurrence.digits_end == stem.len());
 
-    for index in 0..bytes.len().saturating_sub(1) {
-        if bytes[index] == b'_' && bytes[index + 1] == b'x' {
-            let start = index + 2;
-            let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            if start == end {
-                malformed = true;
-            } else {
-                matches.push(&file_name[start..end]);
-            }
+    let Some(terminal) = terminal else {
+        if stem.ends_with("_x") {
+            bail!("quantity directive has no decimal digits: {file_name}");
         }
-    }
+        return Ok(1);
+    };
 
-    if matches.len() > 1 {
+    if occurrences.len() > 1 {
         bail!("file contains multiple _xN quantity directives: {file_name}");
     }
-    if malformed {
+    if terminal.digits_start == terminal.digits_end {
         bail!("quantity directive has no decimal digits: {file_name}");
     }
 
-    let Some(value) = matches.first() else {
-        return Ok(1);
-    };
+    let value = &stem[terminal.digits_start..terminal.digits_end];
     let quantity = value
         .parse::<usize>()
         .with_context(|| format!("quantity directive is too large: {file_name}"))?;
@@ -138,6 +130,37 @@ pub fn parse_quantity_directive(file_name: &str) -> Result<usize> {
     }
 
     Ok(quantity)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct QuantityOccurrence {
+    marker_start: usize,
+    digits_start: usize,
+    digits_end: usize,
+}
+
+fn quantity_occurrences(stem: &str) -> Vec<QuantityOccurrence> {
+    let bytes = stem.as_bytes();
+    let mut occurrences = Vec::new();
+
+    for index in 0..bytes.len().saturating_sub(1) {
+        if bytes[index] == b'_' && bytes[index + 1] == b'x' {
+            let start = index + 2;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end > start {
+                occurrences.push(QuantityOccurrence {
+                    marker_start: index,
+                    digits_start: start,
+                    digits_end: end,
+                });
+            }
+        }
+    }
+
+    occurrences
 }
 
 fn canonicalize_directory(directory: &Utf8Path) -> Result<Utf8PathBuf> {
@@ -179,20 +202,12 @@ fn display_base_name(path: &Utf8Path) -> String {
 }
 
 fn strip_quantity(stem: &str) -> &str {
-    let bytes = stem.as_bytes();
-    for index in 0..bytes.len().saturating_sub(1) {
-        if bytes[index] == b'_' && bytes[index + 1] == b'x' {
-            let start = index + 2;
-            let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            if end > start {
-                return &stem[..index];
-            }
-        }
+    let occurrences = quantity_occurrences(stem);
+    if occurrences.len() == 1 && occurrences[0].digits_end == stem.len() {
+        &stem[..occurrences[0].marker_start]
+    } else {
+        stem
     }
-    stem
 }
 
 #[cfg(test)]
