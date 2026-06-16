@@ -5,6 +5,7 @@ mod footprint;
 mod input;
 mod model;
 mod nest;
+mod output;
 
 pub use diagnostics::{PackError, PackWarning};
 pub use footprint::{
@@ -17,6 +18,7 @@ pub use model::{
     PlacementRotationStep, Plate, Point3, PrinterProfile, ResolvedPart, Triangle,
 };
 pub use nest::nest_parts;
+pub use output::write_plate_3mf;
 
 /// Runs the v0.1 core packing pipeline for one resolved set.
 pub fn pack(request: PackRequest) -> Result<PackResult, PackError> {
