@@ -18,7 +18,7 @@ pub use model::{
     BedSize, Footprint, Mesh, PackRequest, PackResult, PackablePart, PartSource, Placement,
     PlacementRotationStep, Plate, Point3, PrinterProfile, ResolvedPart, Triangle,
 };
-pub use nest::nest_parts;
+pub use nest::{nest_parts, nest_parts_with_progress};
 pub use output::write_plate_3mf;
 pub use progress::PackProgress;
 
@@ -64,12 +64,13 @@ pub fn pack_with_progress(
         instance_count: instance_indices.len(),
     });
 
-    let plates = nest_parts(
+    let plates = nest_parts_with_progress(
         &request.printer,
         request.spacing,
         request.rotation_step,
         &parts,
         &instance_indices,
+        progress,
     )?;
 
     Ok(PackResult {

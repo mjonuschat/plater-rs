@@ -115,6 +115,17 @@ pub fn run(args: Args) -> Result<()> {
             PackProgress::PackingStarted { instance_count } => {
                 let _ = render_progress(CliProgressEvent::PackingStarted { instance_count });
             }
+            PackProgress::PlacementStarted {
+                current,
+                total,
+                display_name,
+            } => {
+                let _ = render_progress(CliProgressEvent::PlacementStarted {
+                    current,
+                    total,
+                    display_name: &display_name,
+                });
+            }
         })
         .with_context(|| format!("failed to pack set {}", set.name))?;
         let set_output_dir = merged

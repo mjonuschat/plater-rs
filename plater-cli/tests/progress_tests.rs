@@ -33,3 +33,18 @@ fn completion_line_reports_elapsed_seconds() {
 
     assert_eq!(line, "2026-06-15 14:04:12 Completed in 58.7s");
 }
+
+#[test]
+fn placement_line_reports_current_instance() {
+    let timestamp = Utc.with_ymd_and_hms(2026, 6, 15, 14, 5, 12).unwrap();
+    let line = format_progress_line(
+        timestamp,
+        CliProgressEvent::PlacementStarted {
+            current: 7,
+            total: 104,
+            display_name: "[a]_front_mount",
+        },
+    );
+
+    assert_eq!(line, "2026-06-15 14:05:12 [7/104] Placing [a]_front_mount");
+}

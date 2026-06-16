@@ -7,7 +7,9 @@ use geo::{
 use crate::footprint::{
     CANDIDATE_QUANTIZATION_STEP, GEOMETRY_CLEARANCE_EPSILON, open_ring_coords, quantize,
 };
-use crate::{PackError, PackablePart, Placement, PlacementRotationStep, Plate, PrinterProfile};
+use crate::{
+    PackError, PackProgress, PackablePart, Placement, PlacementRotationStep, Plate, PrinterProfile,
+};
 
 #[derive(Debug, Clone, Copy)]
 struct Bed {
@@ -67,15 +69,34 @@ pub fn nest_parts(
     parts: &[PackablePart],
     instances: &[usize],
 ) -> Result<Vec<Plate>, PackError> {
+    nest_parts_with_progress(printer, spacing, rotation_step, parts, instances, &|_| {})
+}
+
+/// Packs requested part instances and reports per-instance placement progress.
+pub fn nest_parts_with_progress(
+    printer: &PrinterProfile,
+    spacing: f64,
+    rotation_step: PlacementRotationStep,
+    parts: &[PackablePart],
+    instances: &[usize],
+    progress: &(dyn Fn(PackProgress) + Sync),
+) -> Result<Vec<Plate>, PackError> {
     let bed = Bed {
         width: printer.bed.x,
         height: printer.bed.y,
     };
     let mut ordered = instances.to_vec();
     ordered.sort_by(|left, right| compare_instances(parts, *left, *right));
+    let total_instances = ordered.len();
 
     let mut plates: Vec<Plate> = Vec::new();
-    for part_index in ordered {
+    for (instance_index, part_index) in ordered.into_iter().enumerate() {
+        progress(PackProgress::PlacementStarted {
+            current: instance_index + 1,
+            total: total_instances,
+            display_name: parts[part_index].display_name.clone(),
+        });
+
         let mut selected = None;
         for plate in &plates {
             if let Some(placement) =

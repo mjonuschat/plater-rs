@@ -20,6 +20,12 @@ pub enum CliProgressEvent<'a> {
     },
     /// Instance packing is about to start for one set.
     PackingStarted { instance_count: usize },
+    /// One expanded part instance is about to be placed.
+    PlacementStarted {
+        current: usize,
+        total: usize,
+        display_name: &'a str,
+    },
     /// A 3MF file is about to be written.
     OutputWriteStarted { path: &'a Utf8Path },
     /// One set completed successfully.
@@ -52,6 +58,11 @@ pub fn format_progress_line<Tz: chrono::TimeZone>(
         CliProgressEvent::PackingStarted { instance_count } => {
             format!("{prefix} Packing {instance_count} instances")
         }
+        CliProgressEvent::PlacementStarted {
+            current,
+            total,
+            display_name,
+        } => format!("{prefix} [{current}/{total}] Placing {display_name}"),
         CliProgressEvent::OutputWriteStarted { path } => format!("{prefix} Writing {path}"),
         CliProgressEvent::SetCompleted {
             set_name,

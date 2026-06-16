@@ -212,6 +212,7 @@ fn full_run_prints_progress_to_stderr() {
         ))
         .stderr(predicate::str::contains("[1/1] Prepared square"))
         .stderr(predicate::str::contains("Packing 1 instances"))
+        .stderr(predicate::str::contains("[1/1] Placing square"))
         .stderr(predicate::str::contains("Writing "))
         .stderr(predicate::str::contains("Set brackets completed"))
         .stderr(predicate::str::contains("Completed in"));

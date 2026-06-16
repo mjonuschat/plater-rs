@@ -44,6 +44,16 @@ fn pack_with_progress_reports_preparation_and_packing() {
                 display_name: "square".to_owned(),
             },
             PackProgress::PackingStarted { instance_count: 2 },
+            PackProgress::PlacementStarted {
+                current: 1,
+                total: 2,
+                display_name: "square".to_owned(),
+            },
+            PackProgress::PlacementStarted {
+                current: 2,
+                total: 2,
+                display_name: "square".to_owned(),
+            },
         ]
     );
 }

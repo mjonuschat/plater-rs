@@ -9,4 +9,10 @@ pub enum PackProgress {
     },
     /// All instances have been expanded and nesting is about to start.
     PackingStarted { instance_count: usize },
+    /// One expanded part instance is about to be placed.
+    PlacementStarted {
+        current: usize,
+        total: usize,
+        display_name: String,
+    },
 }
