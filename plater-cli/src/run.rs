@@ -16,7 +16,8 @@ pub fn run_from_env() -> Result<()> {
 
 /// Executes the CLI command using already-parsed arguments.
 ///
-/// This foundation slice supports only `--dry-run`; full packing returns an actionable error.
+/// `--dry-run` stops after config resolution and discovery. A normal run loads meshes, extracts
+/// footprints, packs each selected set, and writes one 3MF file per produced plate.
 pub fn run(args: Args) -> Result<()> {
     let project_dir = args
         .project_config_path
@@ -71,7 +72,43 @@ pub fn run(args: Args) -> Result<()> {
         return Ok(());
     }
 
-    bail!("full packing is not available yet; run with --dry-run until the core pipeline lands")
+    for (set, parts) in discovered {
+        let printer_config = &merged.printers[&set.printer];
+        let request = plater_core::PackRequest {
+            set_name: set.name.clone(),
+            printer: plater_core::PrinterProfile {
+                name: set.printer.clone(),
+                bed: plater_core::BedSize {
+                    x: printer_config.bed.x,
+                    y: printer_config.bed.y,
+                },
+            },
+            spacing: merged.defaults.spacing,
+            rotation_step: merged.defaults.placement_rotation_step_degrees.into(),
+            parts,
+        };
+
+        let result = plater_core::pack(request)
+            .with_context(|| format!("failed to pack set {}", set.name))?;
+        let set_output_dir = merged
+            .defaults
+            .output_dir
+            .join(&set.printer)
+            .join(&set.name);
+
+        for plate in &result.plates {
+            let path = set_output_dir.join(format!("plate_{:03}.3mf", plate.index));
+            plater_core::write_plate_3mf(&path, &result.parts, plate)
+                .with_context(|| format!("failed to write {}", path))?;
+        }
+
+        print!(
+            "{}",
+            crate::report::pack_report(&set.name, result.plates.len(), &result.warnings)
+        );
+    }
+
+    Ok(())
 }
 
 fn read_to_string(path: &Utf8PathBuf) -> Result<String> {

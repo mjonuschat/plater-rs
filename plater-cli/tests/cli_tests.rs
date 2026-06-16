@@ -120,3 +120,141 @@ fn relative_source_directories_resolve_from_project_config_dir() {
         .stdout(predicate::str::contains("Set: relative"))
         .stdout(predicate::str::contains("gear x1"));
 }
+
+#[test]
+fn full_run_writes_one_plate_file() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::write(
+        input.join("square.stl"),
+        "solid square\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 0 0\n vertex 10 10 0\n endloop\n endfacet\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 10 0\n vertex 0 10 0\n endloop\n endfacet\n\
+         endsolid square\n",
+    )
+    .unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Wrote 1 plate"));
+
+    assert!(output.join("mk4/brackets/plate_001.3mf").exists());
+}
+
+#[test]
+fn full_run_reports_multi_island_warning() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::write(
+        input.join("multi.stl"),
+        "solid multi\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 5 0 0\n vertex 5 5 0\n endloop\n endfacet\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 5 5 0\n vertex 0 5 0\n endloop\n endfacet\n\
+         facet normal 0 0 1\n outer loop\n vertex 10 0 0\n vertex 15 0 0\n vertex 15 5 0\n endloop\n endfacet\n\
+         facet normal 0 0 1\n outer loop\n vertex 10 0 0\n vertex 15 5 0\n vertex 10 5 0\n endloop\n endfacet\n\
+         endsolid multi\n",
+    )
+    .unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Warning: multi has a disconnected multi-island footprint",
+        ));
+}
+
+#[test]
+fn full_run_rejects_output_collision() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(output.join("mk4/brackets")).unwrap();
+    fs::write(output.join("mk4/brackets/plate_001.3mf"), b"exists").unwrap();
+    fs::write(
+        input.join("square.stl"),
+        "solid square\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 0 0\n vertex 10 10 0\n endloop\n endfacet\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 10 0\n vertex 0 10 0\n endloop\n endfacet\n\
+         endsolid square\n",
+    )
+    .unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("failed to write"))
+        .stderr(predicate::str::contains("output path already exists"));
+}
