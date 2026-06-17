@@ -13,6 +13,7 @@ use crate::config::{
 use crate::discover::{discover_manifest, discover_set};
 use crate::global_config::{GlobalConfigRequest, load_global_config, system_config_search_dirs};
 use crate::output_control::{OutputReplacement, OutputSet, clean_outputs, remove_for_overwrite};
+use crate::placement_report::resolve_report_request;
 use crate::progress::{CliProgressEvent, render_progress};
 use crate::report::dry_run_report;
 
@@ -54,6 +55,15 @@ pub fn run(args: Args) -> Result<()> {
         },
     )?;
     let output_format = OutputFormat::from_target(merged.defaults.slicer, merged.defaults.layout);
+    let report_request = resolve_report_request(
+        &merged.defaults.output_dir,
+        args.placement_report.clone(),
+        args.placement_report_format,
+    )?;
+    if args.dry_run && report_request.is_some() {
+        bail!("--placement-report cannot be used with --dry-run");
+    }
+    let _ = &report_request;
 
     let selected_sets: Vec<_> = if let Some(name) = args.selected_set.as_ref() {
         let matching: Vec<_> = merged

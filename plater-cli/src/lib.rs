@@ -5,6 +5,7 @@ pub mod config;
 pub mod discover;
 pub mod global_config;
 pub mod output_control;
+pub mod placement_report;
 pub mod progress;
 pub mod report;
 pub mod run;

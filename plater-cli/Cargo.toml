@@ -15,9 +15,11 @@ anyhow.workspace = true
 camino.workspace = true
 chrono.workspace = true
 clap.workspace = true
+csv.workspace = true
 directories.workspace = true
 plater-core = { path = "../plater-core", version = "0.4.0" }
 serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 walkdir.workspace = true
 

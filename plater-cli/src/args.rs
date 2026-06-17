@@ -2,6 +2,7 @@ use camino::Utf8PathBuf;
 use clap::Parser;
 
 use crate::config::{Layout, Slicer};
+use crate::placement_report::PlacementReportFormat;
 
 /// Command-line arguments for the `plater-rs` binary.
 #[derive(Debug, Parser)]
@@ -41,6 +42,18 @@ pub struct Args {
     #[arg(long)]
     pub clean_output: bool,
 
+    /// Number of independent sets to pack concurrently.
+    #[arg(long, default_value_t = 2, value_parser = parse_thread_count)]
+    pub threads: usize,
+
+    /// Write a placement report under the output directory, optionally with this filename.
+    #[arg(long, value_name = "FILENAME", num_args = 0..=1, require_equals = true)]
+    pub placement_report: Option<Option<String>>,
+
+    /// Serialization format for `--placement-report`.
+    #[arg(long, value_enum)]
+    pub placement_report_format: Option<PlacementReportFormat>,
+
     /// Explicit global config file to merge before the project config.
     #[arg(long = "config")]
     pub global_config: Option<Utf8PathBuf>,
@@ -48,4 +61,14 @@ pub struct Args {
     /// Disable global config loading, including an explicit `--config` path.
     #[arg(long, conflicts_with = "global_config")]
     pub no_global_config: bool,
+}
+
+fn parse_thread_count(input: &str) -> Result<usize, String> {
+    let threads = input
+        .parse::<usize>()
+        .map_err(|error| format!("thread count must be a positive integer: {error}"))?;
+    if threads == 0 {
+        return Err("thread count must be at least 1".to_owned());
+    }
+    Ok(threads)
 }

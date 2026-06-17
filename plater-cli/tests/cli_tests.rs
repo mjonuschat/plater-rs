@@ -192,6 +192,78 @@ fn explicit_global_config_conflicts_with_no_global_config() {
 }
 
 #[test]
+fn threads_zero_is_rejected() {
+    let temp = tempdir().unwrap();
+    let config = temp.path().join("prints.toml");
+    fs::write(&config, "").unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--threads")
+        .arg("0")
+        .arg("--dry-run")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid value"));
+}
+
+#[test]
+fn placement_report_format_requires_placement_report() {
+    let temp = tempdir().unwrap();
+    let config = temp.path().join("prints.toml");
+    fs::write(&config, "").unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--placement-report-format")
+        .arg("csv")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--placement-report-format requires --placement-report",
+        ));
+}
+
+#[test]
+fn dry_run_rejects_placement_report() {
+    let temp = tempdir().unwrap();
+    let config = temp.path().join("prints.toml");
+    fs::write(&config, "").unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--dry-run")
+        .arg("--placement-report")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--placement-report cannot be used with --dry-run",
+        ));
+}
+
+#[test]
+fn placement_report_rejects_path_like_filename() {
+    let temp = tempdir().unwrap();
+    let config = temp.path().join("prints.toml");
+    fs::write(&config, "").unwrap();
+
+    for name in ["../report.json", "nested/report.json", "report.json/"] {
+        Command::cargo_bin("plater-rs")
+            .unwrap()
+            .arg(&config)
+            .arg(format!("--placement-report={name}"))
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "placement report filename must be a plain filename",
+            ));
+    }
+}
+
+#[test]
 fn relative_source_directories_resolve_from_project_config_dir() {
     let project = tempdir().unwrap();
     let cwd = tempdir().unwrap();
