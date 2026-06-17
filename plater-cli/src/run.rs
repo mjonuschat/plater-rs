@@ -2,6 +2,7 @@ use std::{fs, time::Instant};
 
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
+use chrono::Local;
 use clap::Parser;
 use plater_core::{BedSize, PackProgress, PackResult, PrinterProfile, ResolvedPart};
 
@@ -13,7 +14,10 @@ use crate::config::{
 use crate::discover::{discover_manifest, discover_set};
 use crate::global_config::{GlobalConfigRequest, load_global_config, system_config_search_dirs};
 use crate::output_control::{OutputReplacement, OutputSet, clean_outputs, remove_for_overwrite};
-use crate::placement_report::resolve_report_request;
+use crate::placement_report::{
+    PlacementReportContext, PlacementReportSet, SourceKind, preflight_report_output,
+    resolve_report_request, write_placement_report,
+};
 use crate::progress::{CliProgressEvent, render_progress};
 use crate::report::dry_run_report;
 
@@ -63,7 +67,11 @@ pub fn run(args: Args) -> Result<()> {
     if args.dry_run && report_request.is_some() {
         bail!("--placement-report cannot be used with --dry-run");
     }
-    let _ = &report_request;
+    preflight_report_output(
+        report_request.as_ref(),
+        &merged.defaults.output_dir,
+        args.overwrite,
+    )?;
 
     let selected_sets: Vec<_> = if let Some(name) = args.selected_set.as_ref() {
         let matching: Vec<_> = merged
@@ -81,7 +89,7 @@ pub fn run(args: Args) -> Result<()> {
     };
 
     let mut discovered = Vec::new();
-    for set in selected_sets {
+    for (index, set) in selected_sets.into_iter().enumerate() {
         let set_transform = set_model_transform(&merged.defaults, &set)?;
         let parts = match &set.source {
             SourceConfig::Directories { directories } => {
@@ -94,7 +102,7 @@ pub fn run(args: Args) -> Result<()> {
             }
         }
         .with_context(|| format!("failed to discover set {}", set.name))?;
-        discovered.push(DiscoveredSet { set, parts });
+        discovered.push(DiscoveredSet { index, set, parts });
     }
 
     if args.dry_run {
@@ -108,6 +116,7 @@ pub fn run(args: Args) -> Result<()> {
 
     let mut packed_sets = Vec::new();
     for discovered_set in discovered {
+        let index = discovered_set.index;
         let set = discovered_set.set;
         let parts = discovered_set.parts;
         let printer_config = &merged.printers[&set.printer];
@@ -170,6 +179,7 @@ pub fn run(args: Args) -> Result<()> {
         .with_context(|| format!("failed to pack set {}", set.name))?;
 
         packed_sets.push(PackedSet {
+            index,
             set,
             printer_bed,
             result,
@@ -193,7 +203,7 @@ pub fn run(args: Args) -> Result<()> {
         clean_outputs(&merged.defaults.output_dir, &project_dir, &output_sets)?;
     }
 
-    for packed in packed_sets {
+    for packed in &packed_sets {
         let set_output_dir = merged
             .defaults
             .output_dir
@@ -252,6 +262,49 @@ pub fn run(args: Args) -> Result<()> {
         })?;
     }
 
+    if let Some(report_request) = &report_request {
+        if args.overwrite {
+            remove_for_overwrite(&merged.defaults.output_dir, &report_request.path)?;
+        }
+
+        let report_sets = packed_sets
+            .iter()
+            .map(|packed| PlacementReportSet {
+                index: packed.index,
+                name: &packed.set.name,
+                printer: &packed.set.printer,
+                bed: packed.printer_bed,
+                spacing: merged.defaults.spacing,
+                source_kind: source_kind(&packed.set.source),
+                elapsed_seconds: packed.elapsed_seconds,
+                warnings: packed.result.warnings.clone(),
+                parts: &packed.result.parts,
+                plates: &packed.result.plates,
+                plate_output_paths: plate_output_paths(
+                    &merged.defaults.output_dir,
+                    output_format,
+                    packed,
+                ),
+            })
+            .collect::<Vec<_>>();
+
+        let context = PlacementReportContext {
+            tool_version: env!("CARGO_PKG_VERSION"),
+            generated_at: Local::now().to_rfc3339(),
+            thread_count: args.threads,
+            slicer: merged.defaults.slicer,
+            layout: merged.defaults.layout,
+            output_dir: &merged.defaults.output_dir,
+            selected_sets: packed_sets
+                .iter()
+                .map(|packed| packed.set.name.clone())
+                .collect(),
+            sets: report_sets,
+        };
+
+        write_placement_report(&report_request.path, report_request.format, &context)?;
+    }
+
     render_progress(CliProgressEvent::CommandCompleted {
         elapsed_seconds: command_started.elapsed().as_secs_f64(),
     })?;
@@ -261,12 +314,14 @@ pub fn run(args: Args) -> Result<()> {
 
 #[derive(Debug)]
 struct DiscoveredSet {
+    index: usize,
     set: ResolvedSetConfig,
     parts: Vec<ResolvedPart>,
 }
 
 #[derive(Debug)]
 struct PackedSet {
+    index: usize,
     set: ResolvedSetConfig,
     printer_bed: BedSize,
     result: PackResult,
@@ -306,5 +361,38 @@ fn resolve_path(base: &Utf8PathBuf, path: &Utf8PathBuf) -> Utf8PathBuf {
         path.clone()
     } else {
         base.join(path)
+    }
+}
+
+fn plate_output_paths(
+    output_dir: &Utf8PathBuf,
+    output_format: OutputFormat,
+    packed: &PackedSet,
+) -> Vec<Utf8PathBuf> {
+    match output_format {
+        OutputFormat::PerPlate => packed
+            .result
+            .plates
+            .iter()
+            .map(|plate| {
+                output_dir
+                    .join(&packed.set.printer)
+                    .join(&packed.set.name)
+                    .join(format!("plate_{:03}.3mf", plate.index))
+            })
+            .collect(),
+        OutputFormat::PrusaSlicerMulti | OutputFormat::OrcaSlicerMulti => {
+            let path = output_dir
+                .join(&packed.set.printer)
+                .join(format!("{}.3mf", packed.set.name));
+            packed.result.plates.iter().map(|_| path.clone()).collect()
+        }
+    }
+}
+
+fn source_kind(source: &SourceConfig) -> SourceKind {
+    match source {
+        SourceConfig::Directories { .. } => SourceKind::Directories,
+        SourceConfig::Manifest { .. } => SourceKind::Manifest,
     }
 }

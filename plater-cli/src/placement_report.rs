@@ -148,6 +148,47 @@ pub fn write_placement_report(
     }
 }
 
+/// Checks report path collisions before expensive work starts.
+pub fn preflight_report_output(
+    request: Option<&PlacementReportRequest>,
+    output_dir: &Utf8Path,
+    overwrite: bool,
+) -> Result<()> {
+    let Some(request) = request else {
+        return Ok(());
+    };
+
+    if !request.path.exists() {
+        return Ok(());
+    }
+
+    if request.path.is_dir() {
+        bail!(
+            "placement report path exists as a directory: {}",
+            request.path
+        );
+    }
+
+    if !overwrite {
+        bail!("placement report path already exists: {}", request.path);
+    }
+
+    verify_report_target_under_output_dir(output_dir, &request.path)?;
+
+    Ok(())
+}
+
+fn verify_report_target_under_output_dir(output_dir: &Utf8Path, path: &Utf8Path) -> Result<()> {
+    let root = std::fs::canonicalize(output_dir)
+        .with_context(|| format!("failed to canonicalize output directory: {output_dir}"))?;
+    let target = std::fs::canonicalize(path)
+        .with_context(|| format!("failed to canonicalize placement report path: {path}"))?;
+    if target == root || !target.starts_with(&root) {
+        bail!("placement report path is outside output directory: {path}");
+    }
+    Ok(())
+}
+
 fn write_json_report(path: &Utf8Path, context: &PlacementReportContext<'_>) -> Result<()> {
     let report = JsonReport {
         run: JsonRun {
@@ -631,5 +672,31 @@ mod writer_tests {
             &row[warning_index],
             "gear has a disconnected multi-island footprint"
         );
+    }
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::*;
+
+    use tempfile::tempdir;
+
+    #[test]
+    fn overwrite_preflight_refuses_report_path_outside_output_dir() {
+        let temp = tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+        let output = root.join("output");
+        let outside = root.join("report.json");
+        std::fs::create_dir_all(&output).unwrap();
+        std::fs::write(&outside, b"outside").unwrap();
+
+        let request = PlacementReportRequest {
+            path: outside,
+            format: PlacementReportFormat::Json,
+        };
+
+        let error = preflight_report_output(Some(&request), &output, true).unwrap_err();
+
+        assert!(error.to_string().contains("outside output directory"));
     }
 }

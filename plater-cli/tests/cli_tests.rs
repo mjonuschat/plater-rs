@@ -402,6 +402,226 @@ fn full_run_prints_progress_to_stderr() {
 }
 
 #[test]
+fn placement_report_writes_default_json_report() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    write_square_stl(&input.join("square_x2.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 50, y = 50 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--threads")
+        .arg("1")
+        .arg("--placement-report")
+        .assert()
+        .success();
+
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(output.join("report.json")).unwrap()).unwrap();
+    assert_eq!(value["run"]["tool_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(value["run"]["thread_count"], 1);
+    assert_eq!(value["run"]["selected_sets"][0], "brackets");
+    assert_eq!(value["sets"][0]["source_kind"], "directories");
+    assert_eq!(
+        value["sets"][0]["plates"][0]["instances"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        value["sets"][0]["plates"][0]["instances"][1]["quantity_index"],
+        2
+    );
+}
+
+#[test]
+fn placement_report_writes_csv_with_custom_literal_filename() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    write_square_stl(&input.join("square.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 25 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--placement-report=custom.json")
+        .arg("--placement-report-format")
+        .arg("csv")
+        .assert()
+        .success();
+
+    assert!(output.join("custom.json").exists());
+    let mut reader = csv::Reader::from_path(output.join("custom.json")).unwrap();
+    let headers = reader.headers().unwrap().clone();
+    let rows = reader
+        .records()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(headers.iter().any(|header| header == "rotation_degrees"));
+}
+
+#[test]
+fn placement_report_collision_fails_before_discovery() {
+    let temp = tempdir().unwrap();
+    let output = temp.path().join("output");
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("report.json"), b"old").unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        r#"
+        [[sets]]
+        name = "missing-source"
+        source = { type = "directories", directories = ["./does-not-exist"] }
+        "#,
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--placement-report")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "placement report path already exists",
+        ));
+}
+
+#[test]
+fn placement_report_overwrite_replaces_existing_report() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(&output).unwrap();
+    write_square_stl(&input.join("square.stl"));
+    fs::write(output.join("report.json"), b"old").unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 25 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--placement-report")
+        .arg("--overwrite")
+        .assert()
+        .success();
+
+    assert!(
+        fs::read_to_string(output.join("report.json"))
+            .unwrap()
+            .contains("\"sets\"")
+    );
+}
+
+#[test]
+fn clean_output_does_not_remove_placement_report() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(output.join("mk4")).unwrap();
+    write_square_stl(&input.join("square.stl"));
+    fs::write(output.join("report.json"), b"keep").unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 25 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--clean-output")
+        .assert()
+        .success();
+
+    assert_eq!(fs::read(output.join("report.json")).unwrap(), b"keep");
+}
+
+#[test]
 fn full_run_reports_multi_island_warning() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");
