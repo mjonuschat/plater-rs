@@ -16,6 +16,8 @@ The current release scope is intentionally small:
 - optionally write one compatibility 3MF file per packed plate
 - optionally replace expected outputs with `--overwrite` or selected plater-rs
   outputs with `--clean-output`
+- pack independent sets concurrently with `--threads`
+- optionally write JSON or CSV placement reports for successful full runs
 - print the compiled version with `plater-rs --version`
 
 PrusaSlicer is the primary compatibility target. OrcaSlicer is the secondary
@@ -87,6 +89,9 @@ plater-rs prints.toml --layout per-plate
 plater-rs prints.toml --slicer prusaslicer --layout multi
 plater-rs prints.toml --overwrite
 plater-rs prints.toml --set brackets --clean-output
+plater-rs prints.toml --threads 4
+plater-rs prints.toml --placement-report
+plater-rs prints.toml --placement-report=placements.csv --placement-report-format csv
 plater-rs --version
 ```
 
@@ -119,6 +124,20 @@ Output replacement:
 - `--clean-output` removes only plater-rs-recognized outputs for selected sets:
   `output/<printer>/<set>.3mf` and `output/<printer>/<set>/plate_*.3mf`.
 - `--clean-output` does not remove arbitrary files under `output_dir`.
+
+Execution and reports:
+
+- `--threads N` controls how many independent sets may be packed concurrently.
+  The default is `2`; `--threads 1` keeps set packing sequential.
+- Parallelism is across sets only. Each set's placement remains deterministic.
+- `--placement-report` writes `report.json` or `report.csv` under `output_dir`.
+- `--placement-report=<filename>` writes that plain filename under `output_dir`.
+  Paths are rejected.
+- `--placement-report-format json|csv` defaults to `json` and controls the file
+  contents; no extension guessing is performed.
+- Reports are only available for full runs, not `--dry-run`.
+- Existing report files are hard errors unless `--overwrite` is set.
+- `--clean-output` does not remove placement reports.
 
 Filename directives are lowercase terminal suffix tokens:
 
