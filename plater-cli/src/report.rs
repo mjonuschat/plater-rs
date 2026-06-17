@@ -42,7 +42,7 @@ pub fn pack_report(set_name: &str, plate_count: usize, warnings: &[PackWarning])
     output
 }
 
-fn pack_warning_text(warning: &PackWarning) -> String {
+pub(crate) fn pack_warning_text(warning: &PackWarning) -> String {
     match warning {
         PackWarning::MultiIslandFootprint { part } => {
             format!("{part} has a disconnected multi-island footprint")
