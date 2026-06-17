@@ -6,19 +6,33 @@ projects.
 The current release scope is intentionally small:
 
 - read `prints.toml`
-- optionally merge a global config
-- discover STL files from directories
+- auto-discover or explicitly merge a global config
+- discover STL files from directories or explicit manifests
 - parse terminal `_xN`, `_rN`, and `_sN` filename directives
 - apply set-level model rotation and uniform scale defaults before packing
+- use an internal `default` 300 mm x 300 mm printer when a set omits `printer`
 - pack repeated instances onto deterministic plates
 - write one multi-bed 3MF project per configured set by default
 - optionally write one compatibility 3MF file per packed plate
+- optionally replace expected outputs with `--overwrite` or selected plater-rs
+  outputs with `--clean-output`
 - print the compiled version with `plater-rs --version`
 
 PrusaSlicer is the primary compatibility target. OrcaSlicer is the secondary
 compatibility target.
 
 ## Example
+
+Minimal config uses the internal `default` printer:
+
+```toml
+[[sets]]
+name = "minimal"
+source = { type = "directories", directories = ["./parts"] }
+```
+
+plater-rs warns when a set falls back to the internal `default` printer. Define
+`[printers.default]` to make that default explicit and remove the warning.
 
 ```toml
 [defaults]
@@ -40,6 +54,28 @@ include = []
 exclude = ["draft"]
 ```
 
+Manifest sources list exact files in user-specified order:
+
+```toml
+[[sets]]
+name = "listed"
+source = { type = "manifest", path = "./parts.txt" }
+```
+
+Manifest paths resolve from the manifest file's directory. Blank lines and
+full-line `#` comments are ignored. A final all-digit token is a line quantity:
+
+```text
+parts/gear.stl 2
+parts/bracket_r90_s50.stl
+parts/pin_x4.stl
+```
+
+Filename `_xN` quantity is active only when no line quantity is present.
+Filename `_rN` and `_sN` transforms stay active with or without line quantities.
+Manifest `include` and `exclude` filters are ignored with a warning because the
+manifest is already an explicit list.
+
 Run:
 
 ```sh
@@ -49,6 +85,8 @@ plater-rs prints.toml --set brackets
 plater-rs prints.toml --output-dir output
 plater-rs prints.toml --layout per-plate
 plater-rs prints.toml --slicer prusaslicer --layout multi
+plater-rs prints.toml --overwrite
+plater-rs prints.toml --set brackets --clean-output
 plater-rs --version
 ```
 
@@ -66,6 +104,21 @@ output/<printer>/<set>/plate_001.3mf
 
 `slicer = "orcaslicer"` is accepted for per-plate output. OrcaSlicer multi-plate
 output is not implemented yet.
+
+Global config loading:
+
+- `--config <path>` loads that explicit global config before the project config.
+- `--no-global-config` disables global config loading.
+- With neither flag, plater-rs looks for a default platform config and then
+  `~/.config/plater-rs/config.toml` on Unix-like systems.
+
+Output replacement:
+
+- Without replacement flags, output path collisions are hard errors.
+- `--overwrite` replaces only the exact output files this run is about to write.
+- `--clean-output` removes only plater-rs-recognized outputs for selected sets:
+  `output/<printer>/<set>.3mf` and `output/<printer>/<set>/plate_*.3mf`.
+- `--clean-output` does not remove arbitrary files under `output_dir`.
 
 Filename directives are lowercase terminal suffix tokens:
 
