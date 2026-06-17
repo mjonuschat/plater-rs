@@ -622,6 +622,117 @@ fn clean_output_does_not_remove_placement_report() {
 }
 
 #[test]
+fn threads_two_writes_outputs_and_report_in_config_order() {
+    let temp = tempdir().unwrap();
+    let input_a = temp.path().join("input_a");
+    let input_b = temp.path().join("input_b");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input_a).unwrap();
+    fs::create_dir_all(&input_b).unwrap();
+    write_square_stl(&input_a.join("a.stl"));
+    write_square_stl(&input_b.join("b.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 25 }}
+
+            [[sets]]
+            name = "first"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+
+            [[sets]]
+            name = "second"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input_a.display(),
+            input_b.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--threads")
+        .arg("2")
+        .arg("--placement-report")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Set first:"))
+        .stderr(predicate::str::contains("Set second:"));
+
+    assert!(output.join("mk4/first.3mf").exists());
+    assert!(output.join("mk4/second.3mf").exists());
+
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(output.join("report.json")).unwrap()).unwrap();
+    assert_eq!(value["sets"][0]["name"], "first");
+    assert_eq!(value["sets"][1]["name"], "second");
+}
+
+#[test]
+fn parallel_pack_failure_reports_lowest_config_index_and_writes_nothing() {
+    let temp = tempdir().unwrap();
+    let input_ok = temp.path().join("input_ok");
+    let input_big = temp.path().join("input_big");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input_ok).unwrap();
+    fs::create_dir_all(&input_big).unwrap();
+    write_square_stl(&input_ok.join("ok.stl"));
+    write_square_stl(&input_big.join("too_big.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.tiny]
+            bed = {{ x = 5, y = 5 }}
+
+            [printers.mk4]
+            bed = {{ x = 25, y = 25 }}
+
+            [[sets]]
+            name = "fails-first"
+            printer = "tiny"
+            source = {{ type = "directories", directories = ["{}"] }}
+
+            [[sets]]
+            name = "would-succeed"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input_big.display(),
+            input_ok.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--threads")
+        .arg("2")
+        .arg("--placement-report")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("failed to pack set fails-first"));
+
+    assert!(!output.join("mk4/would-succeed.3mf").exists());
+    assert!(!output.join("report.json").exists());
+}
+
+#[test]
 fn full_run_reports_multi_island_warning() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");
