@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.0] - 2026-06-17
+
+### Features
+
+#### Cli
+- Add placement report options
+- Write placement reports
+- Pack independent sets in parallel
+
+
+#### Progress
+- Identify sets in packing progress
+
+
+#### Report
+- Add placement report writers
+
+
+
+### Documentation
+
+#### General
+- Document v0.5 execution reporting
+
+
+
+### Miscellaneous Tasks
+
+#### Deps
+- Allow directories transitive license
+
+
+
 ## [0.4.0] - 2026-06-17
 
 ### Features
@@ -143,6 +176,7 @@ All notable changes to this project will be documented in this file.
 
 
 
+[0.5.0]: https://github.com/mjonuschat/plater-rs/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/mjonuschat/plater-rs/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mjonuschat/plater-rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mjonuschat/plater-rs/compare/v0.1.0...v0.2.0
