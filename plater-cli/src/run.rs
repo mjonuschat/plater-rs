@@ -11,6 +11,7 @@ use crate::config::{
     set_model_transform,
 };
 use crate::discover::{discover_manifest, discover_set};
+use crate::global_config::{GlobalConfigRequest, load_global_config, system_config_search_dirs};
 use crate::progress::{CliProgressEvent, render_progress};
 use crate::report::dry_run_report;
 
@@ -33,13 +34,14 @@ pub fn run(args: Args) -> Result<()> {
     let project_text = read_to_string(&args.project_config_path)?;
     let project = load_project_config(&project_text)?;
 
-    let global = if args.no_global_config {
-        None
-    } else if let Some(path) = args.global_config.as_ref() {
-        Some(load_project_config(&read_to_string(path)?)?)
+    let global_request = if args.no_global_config {
+        GlobalConfigRequest::Disabled
+    } else if let Some(path) = args.global_config.clone() {
+        GlobalConfigRequest::Explicit(path)
     } else {
-        None
+        GlobalConfigRequest::Auto
     };
+    let global = load_global_config(global_request, &system_config_search_dirs())?;
 
     let merged = merge_configs(
         global,

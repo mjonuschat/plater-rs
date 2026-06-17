@@ -3,6 +3,7 @@ use plater_cli::config::{
     CliOverrides, DefaultsConfig, Layout, PlacementRotationStepConfig, Slicer, load_project_config,
     merge_configs,
 };
+use plater_cli::global_config::{ConfigSearchDirs, GlobalConfigRequest, load_global_config};
 
 #[test]
 fn config_parses_project_sets_and_printers() {
@@ -519,6 +520,156 @@ fn global_config_must_not_define_sets() {
             .to_string()
             .contains("global config must not define sets")
     );
+}
+
+#[test]
+fn auto_global_config_loads_first_existing_candidate() {
+    let temp = tempfile::tempdir().unwrap();
+    let platform = Utf8PathBuf::from_path_buf(temp.path().join("platform")).unwrap();
+    let fallback = Utf8PathBuf::from_path_buf(temp.path().join("fallback")).unwrap();
+    std::fs::create_dir_all(platform.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+    std::fs::write(
+        &fallback,
+        r#"
+        [defaults]
+        spacing = 7.0
+        "#,
+    )
+    .unwrap();
+
+    let loaded = load_global_config(
+        GlobalConfigRequest::Auto,
+        &ConfigSearchDirs {
+            candidates: vec![platform, fallback],
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    let merged = merge_configs(
+        Some(loaded),
+        load_project_config("").unwrap(),
+        CliOverrides::default(),
+    )
+    .unwrap();
+    assert_eq!(merged.defaults.spacing, 7.0);
+}
+
+#[test]
+fn explicit_global_config_path_disables_auto_candidates() {
+    let temp = tempfile::tempdir().unwrap();
+    let explicit = Utf8PathBuf::from_path_buf(temp.path().join("explicit.toml")).unwrap();
+    let auto = Utf8PathBuf::from_path_buf(temp.path().join("auto.toml")).unwrap();
+    std::fs::write(
+        &explicit,
+        r#"
+        [defaults]
+        spacing = 3.0
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        &auto,
+        r#"
+        [defaults]
+        spacing = 9.0
+        "#,
+    )
+    .unwrap();
+
+    let loaded = load_global_config(
+        GlobalConfigRequest::Explicit(explicit),
+        &ConfigSearchDirs {
+            candidates: vec![auto],
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    let merged = merge_configs(
+        Some(loaded),
+        load_project_config("").unwrap(),
+        CliOverrides::default(),
+    )
+    .unwrap();
+    assert_eq!(merged.defaults.spacing, 3.0);
+}
+
+#[test]
+fn no_global_config_disables_auto_candidates() {
+    let temp = tempfile::tempdir().unwrap();
+    let auto = Utf8PathBuf::from_path_buf(temp.path().join("auto.toml")).unwrap();
+    std::fs::write(
+        &auto,
+        r#"
+        [defaults]
+        spacing = 9.0
+        "#,
+    )
+    .unwrap();
+
+    let loaded = load_global_config(
+        GlobalConfigRequest::Disabled,
+        &ConfigSearchDirs {
+            candidates: vec![auto],
+        },
+    )
+    .unwrap();
+
+    assert!(loaded.is_none());
+}
+
+#[test]
+fn invalid_auto_global_config_errors() {
+    let temp = tempfile::tempdir().unwrap();
+    let auto = Utf8PathBuf::from_path_buf(temp.path().join("auto.toml")).unwrap();
+    std::fs::write(&auto, "[defaults]\nspacing = \"bad\"\n").unwrap();
+
+    let error = load_global_config(
+        GlobalConfigRequest::Auto,
+        &ConfigSearchDirs {
+            candidates: vec![auto],
+        },
+    )
+    .unwrap_err();
+
+    assert!(format!("{error:#}").contains("global config TOML could not be parsed"));
+}
+
+#[test]
+fn auto_global_config_can_supply_default_printer() {
+    let temp = tempfile::tempdir().unwrap();
+    let auto = Utf8PathBuf::from_path_buf(temp.path().join("config.toml")).unwrap();
+    std::fs::write(
+        &auto,
+        r#"
+        [printers.default]
+        bed = { x = 180, y = 180 }
+        "#,
+    )
+    .unwrap();
+
+    let global = load_global_config(
+        GlobalConfigRequest::Auto,
+        &ConfigSearchDirs {
+            candidates: vec![auto],
+        },
+    )
+    .unwrap();
+    let project = load_project_config(
+        r#"
+        [[sets]]
+        name = "minimal"
+        source = { type = "directories", directories = ["./input"] }
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(global, project, CliOverrides::default()).unwrap();
+
+    assert_eq!(merged.printers["default"].bed.x, 180.0);
+    assert!(merged.warnings.is_empty());
 }
 
 #[test]
