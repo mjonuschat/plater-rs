@@ -14,14 +14,19 @@ pub enum CliProgressEvent<'a> {
     },
     /// One unique STL has been loaded and its footprint extracted.
     PartPrepared {
+        set_name: &'a str,
         current: usize,
         total: usize,
         display_name: &'a str,
     },
     /// Instance packing is about to start for one set.
-    PackingStarted { instance_count: usize },
+    PackingStarted {
+        set_name: &'a str,
+        instance_count: usize,
+    },
     /// One expanded part instance is about to be placed.
     PlacementStarted {
+        set_name: &'a str,
         current: usize,
         total: usize,
         display_name: &'a str,
@@ -51,18 +56,21 @@ pub fn format_progress_line<Tz: chrono::TimeZone>(
             instance_count,
         } => format!("{prefix} Set {set_name}: {file_count} files, {instance_count} instances"),
         CliProgressEvent::PartPrepared {
+            set_name,
             current,
             total,
             display_name,
-        } => format!("{prefix} [{current}/{total}] Prepared {display_name}"),
-        CliProgressEvent::PackingStarted { instance_count } => {
-            format!("{prefix} Packing {instance_count} instances")
-        }
+        } => format!("{prefix} Set {set_name}: [{current}/{total}] Prepared {display_name}"),
+        CliProgressEvent::PackingStarted {
+            set_name,
+            instance_count,
+        } => format!("{prefix} Set {set_name}: Packing {instance_count} instances"),
         CliProgressEvent::PlacementStarted {
+            set_name,
             current,
             total,
             display_name,
-        } => format!("{prefix} [{current}/{total}] Placing {display_name}"),
+        } => format!("{prefix} Set {set_name}: [{current}/{total}] Placing {display_name}"),
         CliProgressEvent::OutputWriteStarted { path } => format!("{prefix} Writing {path}"),
         CliProgressEvent::SetCompleted {
             set_name,

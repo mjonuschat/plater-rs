@@ -142,13 +142,17 @@ pub fn run(args: Args) -> Result<()> {
                 display_name,
             } => {
                 let _ = render_progress(CliProgressEvent::PartPrepared {
+                    set_name: &set.name,
                     current,
                     total,
                     display_name: &display_name,
                 });
             }
             PackProgress::PackingStarted { instance_count } => {
-                let _ = render_progress(CliProgressEvent::PackingStarted { instance_count });
+                let _ = render_progress(CliProgressEvent::PackingStarted {
+                    set_name: &set.name,
+                    instance_count,
+                });
             }
             PackProgress::PlacementStarted {
                 current,
@@ -156,6 +160,7 @@ pub fn run(args: Args) -> Result<()> {
                 display_name,
             } => {
                 let _ = render_progress(CliProgressEvent::PlacementStarted {
+                    set_name: &set.name,
                     current,
                     total,
                     display_name: &display_name,

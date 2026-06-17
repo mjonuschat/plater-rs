@@ -40,11 +40,46 @@ fn placement_line_reports_current_instance() {
     let line = format_progress_line(
         timestamp,
         CliProgressEvent::PlacementStarted {
+            set_name: "brackets",
             current: 7,
             total: 104,
             display_name: "[a]_front_mount",
         },
     );
 
-    assert_eq!(line, "2026-06-15 14:05:12 [7/104] Placing [a]_front_mount");
+    assert_eq!(
+        line,
+        "2026-06-15 14:05:12 Set brackets: [7/104] Placing [a]_front_mount"
+    );
+}
+
+#[test]
+fn preparation_and_packing_lines_include_set_name() {
+    let timestamp = Utc.with_ymd_and_hms(2026, 6, 15, 14, 6, 12).unwrap();
+
+    let prepared = format_progress_line(
+        timestamp,
+        CliProgressEvent::PartPrepared {
+            set_name: "brackets",
+            current: 2,
+            total: 9,
+            display_name: "gear",
+        },
+    );
+    let packing = format_progress_line(
+        timestamp,
+        CliProgressEvent::PackingStarted {
+            set_name: "brackets",
+            instance_count: 12,
+        },
+    );
+
+    assert_eq!(
+        prepared,
+        "2026-06-15 14:06:12 Set brackets: [2/9] Prepared gear"
+    );
+    assert_eq!(
+        packing,
+        "2026-06-15 14:06:12 Set brackets: Packing 12 instances"
+    );
 }
