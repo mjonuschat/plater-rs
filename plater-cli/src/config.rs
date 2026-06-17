@@ -158,6 +158,12 @@ pub enum SourceConfig {
         /// Source directories to scan.
         directories: Vec<Utf8PathBuf>,
     },
+    /// Read an explicit ordered line-based manifest of STL files.
+    #[serde(rename = "manifest")]
+    Manifest {
+        /// Manifest path, resolved relative to the project config directory.
+        path: Utf8PathBuf,
+    },
 }
 
 /// One named batch of parts to discover and pack.
@@ -353,6 +359,15 @@ fn resolve_set_config(
     if used_built_in_default {
         warnings.push(format!(
             "set {} uses built-in default printer default (300 x 300 mm)",
+            resolved.name
+        ));
+    }
+
+    if matches!(resolved.source, SourceConfig::Manifest { .. })
+        && (!resolved.include.is_empty() || !resolved.exclude.is_empty())
+    {
+        warnings.push(format!(
+            "set {} uses manifest source; include/exclude filters are ignored",
             resolved.name
         ));
     }

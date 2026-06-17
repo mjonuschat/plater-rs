@@ -10,7 +10,7 @@ use crate::config::{
     CliOverrides, Layout, Slicer, SourceConfig, load_project_config, merge_configs,
     set_model_transform,
 };
-use crate::discover::discover_set;
+use crate::discover::{discover_manifest, discover_set};
 use crate::progress::{CliProgressEvent, render_progress};
 use crate::report::dry_run_report;
 
@@ -69,11 +69,18 @@ pub fn run(args: Args) -> Result<()> {
 
     let mut discovered = Vec::new();
     for set in selected_sets {
-        let SourceConfig::Directories { directories } = &set.source;
-        let directories = resolve_directories(&project_dir, directories);
         let set_transform = set_model_transform(&merged.defaults, &set)?;
-        let parts = discover_set(&directories, &set.include, &set.exclude, set_transform)
-            .with_context(|| format!("failed to discover set {}", set.name))?;
+        let parts = match &set.source {
+            SourceConfig::Directories { directories } => {
+                let directories = resolve_directories(&project_dir, directories);
+                discover_set(&directories, &set.include, &set.exclude, set_transform)
+            }
+            SourceConfig::Manifest { path } => {
+                let manifest_path = resolve_path(&project_dir, path);
+                discover_manifest(&manifest_path, set_transform)
+            }
+        }
+        .with_context(|| format!("failed to discover set {}", set.name))?;
         discovered.push((set, parts));
     }
 
@@ -215,12 +222,14 @@ fn read_to_string(path: &Utf8PathBuf) -> Result<String> {
 fn resolve_directories(base: &Utf8PathBuf, directories: &[Utf8PathBuf]) -> Vec<Utf8PathBuf> {
     directories
         .iter()
-        .map(|directory| {
-            if directory.is_absolute() {
-                directory.clone()
-            } else {
-                base.join(directory)
-            }
-        })
+        .map(|directory| resolve_path(base, directory))
         .collect()
+}
+
+fn resolve_path(base: &Utf8PathBuf, path: &Utf8PathBuf) -> Utf8PathBuf {
+    if path.is_absolute() {
+        path.clone()
+    } else {
+        base.join(path)
+    }
 }

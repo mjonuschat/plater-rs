@@ -1,7 +1,7 @@
 use std::fs;
 
 use camino::Utf8Path;
-use plater_cli::discover::{discover_set, parse_part_filename};
+use plater_cli::discover::{discover_manifest, discover_set, parse_part_filename};
 use plater_core::ModelTransform;
 use tempfile::Builder;
 
@@ -109,6 +109,84 @@ fn discovery_uses_terminal_directives() {
     assert_eq!(parts[1].quantity, 2);
     assert_eq!(parts[1].transform.model_rotation_degrees, 90);
     assert_eq!(parts[1].transform.scale_percent, 50);
+}
+
+#[test]
+fn manifest_preserves_line_order_repeats_and_line_quantities() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    let parts_dir = root.join("parts");
+    touch(&parts_dir.join("gear.stl"));
+    touch(&parts_dir.join("lever_r90_s50.stl"));
+    fs::write(
+        root.join("parts.txt"),
+        "parts/gear.stl 2\n\n# comment\nparts/lever_r90_s50.stl\nparts/gear.stl\n",
+    )
+    .unwrap();
+
+    let parts = discover_manifest(&root.join("parts.txt"), ModelTransform::default()).unwrap();
+
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0].display_name, "gear");
+    assert_eq!(parts[0].quantity, 2);
+    assert_eq!(parts[1].display_name, "lever");
+    assert_eq!(parts[1].quantity, 1);
+    assert_eq!(parts[1].transform.model_rotation_degrees, 90);
+    assert_eq!(parts[1].transform.scale_percent, 50);
+    assert_eq!(parts[2].display_name, "gear_2");
+    assert_eq!(parts[2].quantity, 1);
+}
+
+#[test]
+fn manifest_filename_quantity_is_active_without_line_quantity() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    touch(&root.join("gear_x4_r90.stl"));
+    fs::write(root.join("parts.txt"), "gear_x4_r90.stl\n").unwrap();
+
+    let parts = discover_manifest(&root.join("parts.txt"), ModelTransform::default()).unwrap();
+
+    assert_eq!(parts[0].display_name, "gear");
+    assert_eq!(parts[0].quantity, 4);
+    assert_eq!(parts[0].transform.model_rotation_degrees, 90);
+}
+
+#[test]
+fn manifest_line_quantity_plus_filename_quantity_is_rejected() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    touch(&root.join("gear_x4.stl"));
+    fs::write(root.join("parts.txt"), "gear_x4.stl 2\n").unwrap();
+
+    let error = discover_manifest(&root.join("parts.txt"), ModelTransform::default()).unwrap_err();
+
+    assert!(format!("{error:#}").contains("line 1"));
+    assert!(format!("{error:#}").contains("filename quantity"));
+}
+
+#[test]
+fn manifest_missing_entry_reports_line_and_resolved_path() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    fs::write(root.join("parts.txt"), "parts/gear.stl two\n").unwrap();
+
+    let error = discover_manifest(&root.join("parts.txt"), ModelTransform::default()).unwrap_err();
+
+    assert!(format!("{error:#}").contains("line 1"));
+    assert!(format!("{error:#}").contains("parts/gear.stl two"));
+}
+
+#[test]
+fn manifest_non_stl_entry_is_rejected_with_line_number() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    fs::write(root.join("readme.txt"), "not stl").unwrap();
+    fs::write(root.join("parts.txt"), "readme.txt\n").unwrap();
+
+    let error = discover_manifest(&root.join("parts.txt"), ModelTransform::default()).unwrap_err();
+
+    assert!(format!("{error:#}").contains("line 1"));
+    assert!(format!("{error:#}").contains("STL"));
 }
 
 #[test]

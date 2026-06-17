@@ -203,6 +203,27 @@ fn path_like_printer_and_set_names_are_rejected_during_merge() {
 }
 
 #[test]
+fn manifest_source_parses_and_include_exclude_warns() {
+    let project = load_project_config(
+        r#"
+        [[sets]]
+        name = "listed"
+        source = { type = "manifest", path = "./parts.txt" }
+        include = ["gear"]
+        exclude = ["draft"]
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
+
+    assert!(merged.warnings.iter().any(|warning| {
+        warning.contains("set listed uses manifest source")
+            && warning.contains("include/exclude filters are ignored")
+    }));
+}
+
+#[test]
 fn output_targeting_uses_global_project_cli_merge_order() {
     let global = load_project_config(
         r#"

@@ -54,14 +54,72 @@ pub fn discover_set(
     }
 
     let mut discovered = Vec::new();
-    let mut reserved_names = BTreeSet::new();
     for path in paths {
         let file_name = path.file_name().unwrap_or_default().to_owned();
         let parsed = parse_part_filename(&file_name, default_transform)?;
-        reserved_names.insert(parsed.display_base.clone());
         discovered.push((path, parsed));
     }
 
+    Ok(build_resolved_parts(discovered))
+}
+
+/// Discovers STL parts from a line-based manifest in explicit manifest order.
+pub fn discover_manifest(
+    manifest_path: &Utf8Path,
+    default_transform: ModelTransform,
+) -> Result<Vec<ResolvedPart>> {
+    let manifest_path = canonicalize_file(manifest_path)
+        .with_context(|| format!("manifest file is missing or unreadable: {manifest_path}"))?;
+    let manifest_dir = manifest_path
+        .parent()
+        .map(Utf8PathBuf::from)
+        .unwrap_or_else(|| ".".into());
+    let text = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("manifest file is not valid UTF-8: {manifest_path}"))?;
+
+    let mut discovered = Vec::new();
+    for (line_index, raw_line) in text.lines().enumerate() {
+        let line_number = line_index + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        let (entry_text, line_quantity) = split_manifest_quantity(trimmed)
+            .with_context(|| format!("invalid manifest quantity on line {line_number}"))?;
+        let entry_path = manifest_dir.join(entry_text);
+        let path = canonicalize_manifest_entry(&entry_path, line_number)?;
+        if !is_stl_path(path.as_std_path()) {
+            bail!("manifest line {line_number} is not an STL file: {path}");
+        }
+
+        let file_name = path.file_name().unwrap_or_default().to_owned();
+        let mut parsed = parse_part_filename(&file_name, default_transform).with_context(|| {
+            format!("invalid filename directives on manifest line {line_number}")
+        })?;
+        if let Some(quantity) = line_quantity {
+            if parsed.has_quantity_directive {
+                bail!(
+                    "manifest line {line_number} combines a line quantity with filename quantity: {file_name}"
+                );
+            }
+            parsed.quantity = quantity;
+        }
+        discovered.push((path, parsed));
+    }
+
+    if discovered.is_empty() {
+        bail!("manifest resolves to no STL files: {manifest_path}");
+    }
+
+    Ok(build_resolved_parts(discovered))
+}
+
+fn build_resolved_parts(discovered: Vec<(Utf8PathBuf, ParsedPartFilename)>) -> Vec<ResolvedPart> {
+    let reserved_names = discovered
+        .iter()
+        .map(|(_, parsed)| parsed.display_base.clone())
+        .collect::<BTreeSet<_>>();
     let mut base_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut used_names: BTreeSet<String> = BTreeSet::new();
     let mut parts = Vec::new();
@@ -92,7 +150,7 @@ pub fn discover_set(
         });
     }
 
-    Ok(parts)
+    parts
 }
 
 /// Filename metadata parsed from terminal plater-rs directives.
@@ -102,6 +160,8 @@ pub struct ParsedPartFilename {
     pub display_base: String,
     /// Number of instances requested for this STL.
     pub quantity: usize,
+    /// Whether the filename itself contained a terminal `_xN` quantity directive.
+    pub has_quantity_directive: bool,
     /// Model transform resolved from set defaults and filename overrides.
     pub transform: ModelTransform,
 }
@@ -182,6 +242,7 @@ pub fn parse_part_filename(
     Ok(ParsedPartFilename {
         display_base: tokens.join("_"),
         quantity,
+        has_quantity_directive: seen_quantity,
         transform: ModelTransform {
             model_rotation_degrees,
             scale_percent,
@@ -233,6 +294,25 @@ fn parse_quantity_value(value: &str, file_name: &str) -> Result<usize> {
     Ok(quantity)
 }
 
+fn split_manifest_quantity(line: &str) -> Result<(&str, Option<usize>)> {
+    let trimmed = line.trim_end();
+    let Some(index) = trimmed.rfind(char::is_whitespace) else {
+        return Ok((trimmed, None));
+    };
+    let (path_text, tail) = trimmed.split_at(index);
+    let tail = tail.trim();
+    if tail.chars().all(|character| character.is_ascii_digit()) {
+        let path_text = path_text.trim_end();
+        if path_text.is_empty() {
+            bail!("manifest entry path is empty");
+        }
+        let quantity = parse_quantity_value(tail, line)?;
+        Ok((path_text, Some(quantity)))
+    } else {
+        Ok((trimmed, None))
+    }
+}
+
 fn canonicalize_directory(directory: &Utf8Path) -> Result<Utf8PathBuf> {
     let path = fs::canonicalize(directory)
         .with_context(|| format!("source directory is missing or unreadable: {directory}"))?;
@@ -242,6 +322,33 @@ fn canonicalize_directory(directory: &Utf8Path) -> Result<Utf8PathBuf> {
     Utf8PathBuf::from_path_buf(path).map_err(|path| {
         anyhow!(
             "source directory path is not valid UTF-8: {}",
+            path.display()
+        )
+    })
+}
+
+fn canonicalize_file(path: &Utf8Path) -> Result<Utf8PathBuf> {
+    let path =
+        fs::canonicalize(path).with_context(|| format!("file is missing or unreadable: {path}"))?;
+    if !path.is_file() {
+        bail!("file is missing or unreadable: {}", path.display());
+    }
+    Utf8PathBuf::from_path_buf(path)
+        .map_err(|path| anyhow!("file path is not valid UTF-8: {}", path.display()))
+}
+
+fn canonicalize_manifest_entry(path: &Utf8Path, line_number: usize) -> Result<Utf8PathBuf> {
+    let path = fs::canonicalize(path)
+        .with_context(|| format!("manifest line {line_number} path is missing: {path}"))?;
+    if !path.is_file() {
+        bail!(
+            "manifest line {line_number} path is not a file: {}",
+            path.display()
+        );
+    }
+    Utf8PathBuf::from_path_buf(path).map_err(|path| {
+        anyhow!(
+            "manifest line {line_number} path is not valid UTF-8: {}",
             path.display()
         )
     })

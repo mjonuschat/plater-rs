@@ -98,6 +98,42 @@ fn dry_run_reports_discovered_parts() {
 }
 
 #[test]
+fn dry_run_reports_manifest_parts_in_manifest_order() {
+    let temp = tempdir().unwrap();
+    let parts = temp.path().join("parts");
+    fs::create_dir_all(&parts).unwrap();
+    fs::write(parts.join("a.stl"), b"solid empty\nendsolid empty\n").unwrap();
+    fs::write(parts.join("b_x2.stl"), b"solid empty\nendsolid empty\n").unwrap();
+    fs::write(
+        temp.path().join("manifest.txt"),
+        "parts/b_x2.stl\nparts/a.stl 3\n",
+    )
+    .unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        r#"
+        [[sets]]
+        name = "listed"
+        source = { type = "manifest", path = "./manifest.txt" }
+        "#,
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Set: listed"))
+        .stdout(predicate::str::contains("Printer: default"))
+        .stdout(predicate::str::contains("b x2"))
+        .stdout(predicate::str::contains("a x3"));
+}
+
+#[test]
 fn selected_missing_set_is_actionable_error() {
     let temp = tempdir().unwrap();
     let config = temp.path().join("prints.toml");
