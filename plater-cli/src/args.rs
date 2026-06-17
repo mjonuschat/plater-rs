@@ -33,6 +33,14 @@ pub struct Args {
     #[arg(long)]
     pub dry_run: bool,
 
+    /// Replace expected output files immediately before writing them.
+    #[arg(long)]
+    pub overwrite: bool,
+
+    /// Remove plater-rs-recognized outputs for selected sets after packing succeeds.
+    #[arg(long)]
+    pub clean_output: bool,
+
     /// Explicit global config file to merge before the project config.
     #[arg(long = "config")]
     pub global_config: Option<Utf8PathBuf>,

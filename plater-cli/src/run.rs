@@ -3,15 +3,16 @@ use std::{fs, time::Instant};
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use clap::Parser;
-use plater_core::PackProgress;
+use plater_core::{BedSize, PackProgress, PackResult, PrinterProfile, ResolvedPart};
 
 use crate::args::Args;
 use crate::config::{
-    CliOverrides, Layout, Slicer, SourceConfig, load_project_config, merge_configs,
-    set_model_transform,
+    CliOverrides, Layout, ResolvedSetConfig, Slicer, SourceConfig, load_project_config,
+    merge_configs, set_model_transform,
 };
 use crate::discover::{discover_manifest, discover_set};
 use crate::global_config::{GlobalConfigRequest, load_global_config, system_config_search_dirs};
+use crate::output_control::{OutputReplacement, OutputSet, clean_outputs, remove_for_overwrite};
 use crate::progress::{CliProgressEvent, render_progress};
 use crate::report::dry_run_report;
 
@@ -83,17 +84,24 @@ pub fn run(args: Args) -> Result<()> {
             }
         }
         .with_context(|| format!("failed to discover set {}", set.name))?;
-        discovered.push((set, parts));
+        discovered.push(DiscoveredSet { set, parts });
     }
 
     if args.dry_run {
-        print!("{}", dry_run_report(&merged, &discovered));
+        let rows = discovered
+            .iter()
+            .map(|row| (row.set.clone(), row.parts.clone()))
+            .collect::<Vec<_>>();
+        print!("{}", dry_run_report(&merged, &rows));
         return Ok(());
     }
 
-    for (set, parts) in discovered {
+    let mut packed_sets = Vec::new();
+    for discovered_set in discovered {
+        let set = discovered_set.set;
+        let parts = discovered_set.parts;
         let printer_config = &merged.printers[&set.printer];
-        let printer_bed = plater_core::BedSize {
+        let printer_bed = BedSize {
             x: printer_config.bed.x,
             y: printer_config.bed.y,
         };
@@ -108,7 +116,7 @@ pub fn run(args: Args) -> Result<()> {
 
         let request = plater_core::PackRequest {
             set_name: set.name.clone(),
-            printer: plater_core::PrinterProfile {
+            printer: PrinterProfile {
                 name: set.printer.clone(),
                 bed: printer_bed,
             },
@@ -145,35 +153,67 @@ pub fn run(args: Args) -> Result<()> {
             }
         })
         .with_context(|| format!("failed to pack set {}", set.name))?;
+
+        packed_sets.push(PackedSet {
+            set,
+            printer_bed,
+            result,
+            elapsed_seconds: set_started.elapsed().as_secs_f64(),
+        });
+    }
+
+    let replacement = OutputReplacement {
+        overwrite: args.overwrite,
+        clean_output: args.clean_output,
+    };
+
+    if replacement.clean_output {
+        let output_sets = packed_sets
+            .iter()
+            .map(|packed| OutputSet {
+                printer: packed.set.printer.clone(),
+                set: packed.set.name.clone(),
+            })
+            .collect::<Vec<_>>();
+        clean_outputs(&merged.defaults.output_dir, &project_dir, &output_sets)?;
+    }
+
+    for packed in packed_sets {
         let set_output_dir = merged
             .defaults
             .output_dir
-            .join(&set.printer)
-            .join(&set.name);
+            .join(&packed.set.printer)
+            .join(&packed.set.name);
         let single_file_output_path = merged
             .defaults
             .output_dir
-            .join(&set.printer)
-            .join(format!("{}.3mf", set.name));
+            .join(&packed.set.printer)
+            .join(format!("{}.3mf", packed.set.name));
 
         match output_format {
             OutputFormat::PerPlate => {
-                for plate in &result.plates {
+                for plate in &packed.result.plates {
                     let path = set_output_dir.join(format!("plate_{:03}.3mf", plate.index));
+                    if replacement.overwrite {
+                        remove_for_overwrite(&merged.defaults.output_dir, &path)?;
+                    }
                     render_progress(CliProgressEvent::OutputWriteStarted { path: &path })?;
-                    plater_core::write_plate_3mf(&path, &result.parts, plate)
+                    plater_core::write_plate_3mf(&path, &packed.result.parts, plate)
                         .with_context(|| format!("failed to write {}", path))?;
                 }
             }
             OutputFormat::PrusaSlicerMulti => {
+                if replacement.overwrite {
+                    remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)?;
+                }
                 render_progress(CliProgressEvent::OutputWriteStarted {
                     path: &single_file_output_path,
                 })?;
                 plater_core::write_multibed_3mf(
                     &single_file_output_path,
-                    &result.parts,
-                    &result.plates,
-                    printer_bed,
+                    &packed.result.parts,
+                    &packed.result.plates,
+                    packed.printer_bed,
                 )
                 .with_context(|| format!("failed to write {}", single_file_output_path))?;
             }
@@ -184,12 +224,16 @@ pub fn run(args: Args) -> Result<()> {
 
         print!(
             "{}",
-            crate::report::pack_report(&set.name, result.plates.len(), &result.warnings)
+            crate::report::pack_report(
+                &packed.set.name,
+                packed.result.plates.len(),
+                &packed.result.warnings,
+            )
         );
         render_progress(CliProgressEvent::SetCompleted {
-            set_name: &set.name,
-            plate_count: result.plates.len(),
-            elapsed_seconds: set_started.elapsed().as_secs_f64(),
+            set_name: &packed.set.name,
+            plate_count: packed.result.plates.len(),
+            elapsed_seconds: packed.elapsed_seconds,
         })?;
     }
 
@@ -198,6 +242,20 @@ pub fn run(args: Args) -> Result<()> {
     })?;
 
     Ok(())
+}
+
+#[derive(Debug)]
+struct DiscoveredSet {
+    set: ResolvedSetConfig,
+    parts: Vec<ResolvedPart>,
+}
+
+#[derive(Debug)]
+struct PackedSet {
+    set: ResolvedSetConfig,
+    printer_bed: BedSize,
+    result: PackResult,
+    elapsed_seconds: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

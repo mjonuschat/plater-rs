@@ -50,6 +50,17 @@ fn assert_contains_vertex(vertices: &[(f64, f64, f64)], expected: (f64, f64, f64
     );
 }
 
+fn write_square_stl(path: &std::path::Path) {
+    fs::write(
+        path,
+        "solid square\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 0 0\n vertex 10 10 0\n endloop\n endfacet\n\
+         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 10 0\n vertex 0 10 0\n endloop\n endfacet\n\
+         endsolid square\n",
+    )
+    .unwrap();
+}
+
 #[test]
 fn version_flag_prints_package_version() {
     Command::cargo_bin("plater-rs")
@@ -403,6 +414,362 @@ fn full_run_rejects_output_collision() {
         .failure()
         .stderr(predicate::str::contains("failed to write"))
         .stderr(predicate::str::contains("output path already exists"));
+}
+
+#[test]
+fn overwrite_replaces_expected_multibed_output_file() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(output.join("mk4")).unwrap();
+    write_square_stl(&input.join("square.stl"));
+    fs::write(output.join("mk4/brackets.3mf"), b"old").unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--overwrite")
+        .assert()
+        .success();
+
+    assert!(output.join("mk4/brackets.3mf").metadata().unwrap().len() > 3);
+}
+
+#[test]
+fn clean_output_removes_both_layout_shapes_for_selected_set_only() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(output.join("mk4/brackets")).unwrap();
+    fs::create_dir_all(output.join("mk4/other")).unwrap();
+    write_square_stl(&input.join("square.stl"));
+    fs::write(output.join("mk4/brackets.3mf"), b"old multi").unwrap();
+    fs::write(output.join("mk4/brackets/plate_001.3mf"), b"old plate").unwrap();
+    fs::write(output.join("mk4/brackets/notes.txt"), b"keep").unwrap();
+    fs::write(output.join("mk4/other.3mf"), b"keep").unwrap();
+    fs::write(output.join("mk4/other/plate_001.3mf"), b"keep").unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [defaults]
+            layout = "per-plate"
+
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+
+            [[sets]]
+            name = "other"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display(),
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--set")
+        .arg("brackets")
+        .arg("--clean-output")
+        .assert()
+        .success();
+
+    assert!(!output.join("mk4/brackets.3mf").exists());
+    assert!(output.join("mk4/brackets/plate_001.3mf").exists());
+    assert!(output.join("mk4/brackets/notes.txt").exists());
+    assert!(output.join("mk4/other.3mf").exists());
+    assert!(output.join("mk4/other/plate_001.3mf").exists());
+}
+
+#[test]
+fn clean_output_does_not_run_on_dry_run() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(output.join("mk4")).unwrap();
+    write_square_stl(&input.join("square.stl"));
+    fs::write(output.join("mk4/brackets.3mf"), b"old").unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--dry-run")
+        .arg("--clean-output")
+        .assert()
+        .success();
+
+    assert_eq!(fs::read(output.join("mk4/brackets.3mf")).unwrap(), b"old");
+}
+
+#[test]
+fn path_traversing_names_are_rejected_at_config_load() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(&output).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    write_square_stl(&input.join("square.stl"));
+    fs::write(outside.join("plate_001.3mf"), b"outside").unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.".."]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "outside"
+            printer = ".."
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--clean-output")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not safe for output paths"));
+
+    assert_eq!(fs::read(outside.join("plate_001.3mf")).unwrap(), b"outside");
+}
+
+#[test]
+fn overwrite_does_not_remove_stale_extra_files_or_directories() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(output.join("mk4/brackets")).unwrap();
+    write_square_stl(&input.join("square.stl"));
+    fs::write(output.join("mk4/brackets/plate_001.3mf"), b"old").unwrap();
+    fs::write(output.join("mk4/brackets/plate_999.3mf"), b"stale").unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--layout")
+        .arg("per-plate")
+        .arg("--overwrite")
+        .assert()
+        .success();
+
+    assert!(
+        output
+            .join("mk4/brackets/plate_001.3mf")
+            .metadata()
+            .unwrap()
+            .len()
+            > 3
+    );
+    assert_eq!(
+        fs::read(output.join("mk4/brackets/plate_999.3mf")).unwrap(),
+        b"stale"
+    );
+}
+
+#[test]
+fn overwrite_fails_when_expected_output_is_a_directory() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(output.join("mk4/brackets.3mf")).unwrap();
+    write_square_stl(&input.join("square.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--overwrite")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "output path exists as a directory",
+        ));
+
+    assert!(output.join("mk4/brackets.3mf").is_dir());
+}
+
+#[test]
+fn clean_output_refuses_project_config_directory_as_output_dir() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    fs::create_dir_all(&input).unwrap();
+    write_square_stl(&input.join("square.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 15 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(temp.path())
+        .arg("--clean-output")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("project config directory"));
+}
+
+#[test]
+fn clean_output_runs_only_after_packing_succeeds() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    fs::create_dir_all(output.join("mk4")).unwrap();
+    write_square_stl(&input.join("too_big.stl"));
+    fs::write(output.join("mk4/brackets.3mf"), b"old").unwrap();
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 5, y = 5 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--clean-output")
+        .assert()
+        .failure();
+
+    assert_eq!(fs::read(output.join("mk4/brackets.3mf")).unwrap(), b"old");
 }
 
 #[test]
