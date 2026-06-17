@@ -74,6 +74,9 @@ impl From<PlacementRotationStepConfig> for plater_core::PlacementRotationStep {
 /// Maximum uniform model scale accepted from config or filename directives.
 pub const MAX_SCALE_PERCENT: u64 = 10_000;
 
+/// Built-in printer used when a set omits `printer`.
+pub const DEFAULT_PRINTER_NAME: &str = "default";
+
 /// Fully resolved default settings after applying built-in, global, project, and CLI values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DefaultsConfig {
@@ -163,8 +166,8 @@ pub enum SourceConfig {
 pub struct SetConfig {
     /// User-facing set name.
     pub name: String,
-    /// Printer profile name used by this set.
-    pub printer: String,
+    /// Optional printer profile name used by this set.
+    pub printer: Option<String>,
     /// Filesystem source for this set.
     pub source: SourceConfig,
     /// Substrings that must appear in filenames when non-empty.
@@ -172,6 +175,25 @@ pub struct SetConfig {
     pub include: Vec<String>,
     /// Substrings that exclude matching filenames.
     #[serde(default)]
+    pub exclude: Vec<String>,
+    /// Optional set-level model Z rotation override in degrees.
+    pub model_rotation_degrees: Option<u64>,
+    /// Optional set-level uniform model scale override in percent.
+    pub scale_percent: Option<u64>,
+}
+
+/// Set config after default printer resolution and validation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedSetConfig {
+    /// User-facing set name.
+    pub name: String,
+    /// Resolved printer profile name used by this set.
+    pub printer: String,
+    /// Filesystem source for this set.
+    pub source: SourceConfig,
+    /// Substrings that must appear in filenames when non-empty.
+    pub include: Vec<String>,
+    /// Substrings that exclude matching filenames.
     pub exclude: Vec<String>,
     /// Optional set-level model Z rotation override in degrees.
     pub model_rotation_degrees: Option<u64>,
@@ -213,7 +235,7 @@ pub struct ResolvedConfig {
     /// Resolved printer profiles by name.
     pub printers: BTreeMap<String, PrinterConfig>,
     /// Project-local sets to process.
-    pub sets: Vec<SetConfig>,
+    pub sets: Vec<ResolvedSetConfig>,
     /// Human-readable config warnings emitted by CLI resolution.
     pub warnings: Vec<String>,
 }
@@ -230,25 +252,30 @@ pub fn merge_configs(
     cli: CliOverrides,
 ) -> Result<ResolvedConfig> {
     let mut defaults = DefaultsConfig::default();
-    let mut printers = BTreeMap::new();
+    let mut printers =
+        BTreeMap::from([(DEFAULT_PRINTER_NAME.to_owned(), built_in_default_printer())]);
     let mut warnings = Vec::new();
+    let mut global_user_printer_names = BTreeSet::new();
+    let mut user_defined_default_printer = false;
 
     if let Some(global_config) = global {
         if !global_config.sets.is_empty() {
             bail!("global config must not define sets");
         }
         apply_defaults(&mut defaults, global_config.defaults)?;
+        user_defined_default_printer |= global_config.printers.contains_key(DEFAULT_PRINTER_NAME);
+        global_user_printer_names = global_config.printers.keys().cloned().collect();
         printers.extend(global_config.printers);
     }
 
-    let global_names: BTreeSet<_> = printers.keys().cloned().collect();
     for name in project.printers.keys() {
-        if global_names.contains(name) {
+        if global_user_printer_names.contains(name) {
             warnings.push(format!("local printer overrides global profile: {name}"));
         }
     }
 
     apply_defaults(&mut defaults, project.defaults)?;
+    user_defined_default_printer |= project.printers.contains_key(DEFAULT_PRINTER_NAME);
     printers.extend(project.printers);
 
     if let Some(output_dir) = cli.output_dir {
@@ -261,27 +288,79 @@ pub fn merge_configs(
         defaults.layout = layout;
     }
 
-    for set in &project.sets {
-        if !printers.contains_key(&set.printer) {
-            bail!(
-                "set references missing printer profile: {} -> {}",
-                set.name,
-                set.printer
-            );
-        }
-        set_model_transform(&defaults, set)
-            .with_context(|| format!("invalid model transform for set {}", set.name))?;
-    }
-
     validate_defaults(&defaults)?;
     validate_printers(&printers)?;
+
+    let mut resolved_sets = Vec::new();
+    for set in project.sets {
+        resolved_sets.push(resolve_set_config(
+            &defaults,
+            set,
+            &printers,
+            user_defined_default_printer,
+            &mut warnings,
+        )?);
+    }
 
     Ok(ResolvedConfig {
         defaults,
         printers,
-        sets: project.sets,
+        sets: resolved_sets,
         warnings,
     })
+}
+
+fn built_in_default_printer() -> PrinterConfig {
+    PrinterConfig {
+        bed: BedConfig { x: 300.0, y: 300.0 },
+    }
+}
+
+fn resolve_set_config(
+    defaults: &DefaultsConfig,
+    set: SetConfig,
+    printers: &BTreeMap<String, PrinterConfig>,
+    user_defined_default_printer: bool,
+    warnings: &mut Vec<String>,
+) -> Result<ResolvedSetConfig> {
+    let used_built_in_default = set.printer.is_none() && !user_defined_default_printer;
+    let printer = set
+        .printer
+        .clone()
+        .unwrap_or_else(|| DEFAULT_PRINTER_NAME.to_owned());
+
+    validate_output_component_name("set", &set.name)?;
+    validate_output_component_name("printer", &printer)?;
+
+    if !printers.contains_key(&printer) {
+        bail!(
+            "set references missing printer profile: {} -> {}",
+            set.name,
+            printer
+        );
+    }
+
+    let resolved = ResolvedSetConfig {
+        name: set.name,
+        printer,
+        source: set.source,
+        include: set.include,
+        exclude: set.exclude,
+        model_rotation_degrees: set.model_rotation_degrees,
+        scale_percent: set.scale_percent,
+    };
+
+    if used_built_in_default {
+        warnings.push(format!(
+            "set {} uses built-in default printer default (300 x 300 mm)",
+            resolved.name
+        ));
+    }
+
+    set_model_transform(defaults, &resolved)
+        .with_context(|| format!("invalid model transform for set {}", resolved.name))?;
+
+    Ok(resolved)
 }
 
 fn apply_defaults(defaults: &mut DefaultsConfig, partial: PartialDefaultsConfig) -> Result<()> {
@@ -323,7 +402,10 @@ pub fn validate_scale_percent(value: u64) -> Result<u16> {
 }
 
 /// Resolves the effective transform for a set before filename overrides.
-pub fn set_model_transform(defaults: &DefaultsConfig, set: &SetConfig) -> Result<ModelTransform> {
+pub fn set_model_transform(
+    defaults: &DefaultsConfig,
+    set: &ResolvedSetConfig,
+) -> Result<ModelTransform> {
     let model_rotation_degrees = match set.model_rotation_degrees {
         Some(value) => normalize_model_rotation_degrees(value)?,
         None => defaults.model_rotation_degrees,
@@ -349,6 +431,7 @@ fn validate_defaults(defaults: &DefaultsConfig) -> Result<()> {
 
 fn validate_printers(printers: &BTreeMap<String, PrinterConfig>) -> Result<()> {
     for (name, printer) in printers {
+        validate_output_component_name("printer", name)?;
         if !printer.bed.x.is_finite()
             || !printer.bed.y.is_finite()
             || printer.bed.x <= 0.0
@@ -356,6 +439,14 @@ fn validate_printers(printers: &BTreeMap<String, PrinterConfig>) -> Result<()> {
         {
             bail!("printer profile {name} bed dimensions must be finite and greater than zero");
         }
+    }
+
+    Ok(())
+}
+
+fn validate_output_component_name(kind: &str, name: &str) -> Result<()> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        bail!("{kind} name is not safe for output paths: {name}");
     }
 
     Ok(())

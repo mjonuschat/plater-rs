@@ -1,9 +1,12 @@
 use plater_core::{PackWarning, ResolvedPart};
 
-use crate::config::{ResolvedConfig, SetConfig};
+use crate::config::{ResolvedConfig, ResolvedSetConfig};
 
 /// Builds the human-readable dry-run report from resolved config and discovered parts.
-pub fn dry_run_report(config: &ResolvedConfig, rows: &[(SetConfig, Vec<ResolvedPart>)]) -> String {
+pub fn dry_run_report(
+    config: &ResolvedConfig,
+    rows: &[(ResolvedSetConfig, Vec<ResolvedPart>)],
+) -> String {
     let mut output = String::new();
 
     output.push_str("plater-rs dry run\n");

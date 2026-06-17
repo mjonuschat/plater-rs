@@ -81,6 +81,128 @@ fn merge_order_is_defaults_global_project_cli() {
 }
 
 #[test]
+fn built_in_default_printer_is_available_when_no_printers_are_defined() {
+    let project = load_project_config(
+        r#"
+        [[sets]]
+        name = "minimal"
+        source = { type = "directories", directories = ["./input"] }
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
+
+    assert_eq!(merged.printers["default"].bed.x, 300.0);
+    assert_eq!(merged.printers["default"].bed.y, 300.0);
+    assert_eq!(merged.sets[0].printer, "default");
+    assert!(
+        merged
+            .warnings
+            .iter()
+            .any(|warning| { warning.contains("set minimal uses built-in default printer") })
+    );
+}
+
+#[test]
+fn project_can_override_built_in_default_printer_without_shadow_warning() {
+    let project = load_project_config(
+        r#"
+        [printers.default]
+        bed = { x = 180, y = 180 }
+
+        [[sets]]
+        name = "minimal"
+        source = { type = "directories", directories = ["./input"] }
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
+
+    assert_eq!(merged.printers["default"].bed.x, 180.0);
+    assert_eq!(merged.sets[0].printer, "default");
+    assert!(merged.warnings.is_empty());
+}
+
+#[test]
+fn project_default_printer_override_warns_only_when_global_default_exists() {
+    let global = load_project_config(
+        r#"
+        [printers.default]
+        bed = { x = 250, y = 210 }
+        "#,
+    )
+    .unwrap();
+    let project = load_project_config(
+        r#"
+        [printers.default]
+        bed = { x = 180, y = 180 }
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(Some(global), project, CliOverrides::default()).unwrap();
+
+    assert_eq!(
+        merged.warnings,
+        vec!["local printer overrides global profile: default"]
+    );
+}
+
+#[test]
+fn path_like_printer_and_set_names_are_rejected_during_merge() {
+    for (config, expected) in [
+        (
+            r#"
+            [printers.".."]
+            bed = { x = 250, y = 210 }
+            "#,
+            "printer name",
+        ),
+        (
+            r#"
+            [printers."bad/name"]
+            bed = { x = 250, y = 210 }
+            "#,
+            "printer name",
+        ),
+        (
+            r#"
+            [printers.mk4]
+            bed = { x = 250, y = 210 }
+
+            [[sets]]
+            name = "../escape"
+            printer = "mk4"
+            source = { type = "directories", directories = ["./input"] }
+            "#,
+            "set name",
+        ),
+        (
+            r#"
+            [printers.mk4]
+            bed = { x = 250, y = 210 }
+
+            [[sets]]
+            name = "bad/name"
+            printer = "mk4"
+            source = { type = "directories", directories = ["./input"] }
+            "#,
+            "set name",
+        ),
+    ] {
+        let project = load_project_config(config).unwrap();
+        let error = merge_configs(None, project, CliOverrides::default()).unwrap_err();
+
+        assert!(
+            error.to_string().contains(expected),
+            "expected {expected}, got {error:#}"
+        );
+    }
+}
+
+#[test]
 fn output_targeting_uses_global_project_cli_merge_order() {
     let global = load_project_config(
         r#"
