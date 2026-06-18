@@ -5,7 +5,7 @@ mod fixtures;
 use geo::{Coord, LineString, MultiPolygon, Polygon};
 use plater_core::{
     BedSize, Footprint, Mesh, ModelTransform, PackError, PackablePart, PartSource, Placement,
-    Plate, Point3, Triangle, write_multibed_3mf, write_plate_3mf,
+    Plate, Point3, Triangle, write_prusa_multibed_3mf, write_single_plate_3mf,
 };
 use tempfile::tempdir;
 use zip::ZipArchive;
@@ -150,7 +150,7 @@ fn writes_component_based_3mf_zip() {
         utilization: 0.1,
     };
 
-    write_plate_3mf(&path, &parts, &plate).unwrap();
+    write_single_plate_3mf(&path, &parts, &plate).unwrap();
 
     assert!(read_zip_entry(&path, "[Content_Types].xml").contains("<Types"));
     assert!(read_zip_entry(&path, "_rels/.rels").contains("<Relationships"));
@@ -224,7 +224,7 @@ fn writes_prusa_style_multibed_3mf_zip() {
         },
     ];
 
-    write_multibed_3mf(&path, &parts, &plates, BedSize { x: 300.0, y: 300.0 }).unwrap();
+    write_prusa_multibed_3mf(&path, &parts, &plates, BedSize { x: 300.0, y: 300.0 }).unwrap();
 
     assert!(read_zip_entry(&path, "[Content_Types].xml").contains("<Types"));
     assert!(read_zip_entry(&path, "_rels/.rels").contains("<Relationships"));
@@ -269,7 +269,7 @@ fn rotation_transform_compensates_for_rotated_min_corner() {
         utilization: 0.1,
     };
 
-    write_plate_3mf(&path, &parts, &plate).unwrap();
+    write_single_plate_3mf(&path, &parts, &plate).unwrap();
 
     let model = read_zip_entry(&path, "3D/3dmodel.model");
     assert!(model.contains("transform=\"0 1 0 -1 0 0 0 0 1 10 0 0\""));
@@ -297,7 +297,7 @@ fn angle_zero_transform_compensates_for_non_origin_mesh() {
         utilization: 0.1,
     };
 
-    write_plate_3mf(&path, &parts, &plate).unwrap();
+    write_single_plate_3mf(&path, &parts, &plate).unwrap();
 
     let model = read_zip_entry(&path, "3D/3dmodel.model");
     assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 -5 -5 0\""));
@@ -325,7 +325,7 @@ fn rotation_transform_compensates_for_non_origin_mesh() {
         utilization: 0.1,
     };
 
-    write_plate_3mf(&path, &parts, &plate).unwrap();
+    write_single_plate_3mf(&path, &parts, &plate).unwrap();
 
     let model = read_zip_entry(&path, "3D/3dmodel.model");
     assert!(model.contains("transform=\"0 1 0 -1 0 0 0 0 1 17 -2 0\""));
@@ -353,7 +353,7 @@ fn escapes_display_name_xml_attribute_values() {
         utilization: 0.1,
     };
 
-    write_plate_3mf(&path, &parts, &plate).unwrap();
+    write_single_plate_3mf(&path, &parts, &plate).unwrap();
 
     let model = read_zip_entry(&path, "3D/3dmodel.model");
     assert!(model.contains("name=\"gear&amp;&quot;&lt;&gt;\""));
@@ -365,7 +365,7 @@ fn output_collision_is_hard_error() {
     let path = camino::Utf8PathBuf::from_path_buf(temp.path().join("plate_001.3mf")).unwrap();
     std::fs::write(&path, b"exists").unwrap();
 
-    let error = write_plate_3mf(
+    let error = write_single_plate_3mf(
         &path,
         &[],
         &Plate {
@@ -409,7 +409,7 @@ fn writer_outputs_baked_model_transform_and_keeps_placement_transform_cardinal()
     .unwrap();
     let output = camino::Utf8PathBuf::from_path_buf(temp.path().join("plate_001.3mf")).unwrap();
 
-    write_plate_3mf(&output, &result.parts, &result.plates[0]).unwrap();
+    write_single_plate_3mf(&output, &result.parts, &result.plates[0]).unwrap();
 
     let model = read_zip_entry(&output, "3D/3dmodel.model");
     assert_eq!(model.matches("<mesh>").count(), 1);

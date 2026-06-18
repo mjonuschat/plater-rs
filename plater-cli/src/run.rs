@@ -158,7 +158,7 @@ pub fn run(args: Args) -> Result<()> {
                         remove_for_overwrite(&merged.defaults.output_dir, &path)?;
                     }
                     render_progress(CliProgressEvent::OutputWriteStarted { path: &path })?;
-                    plater_core::write_plate_3mf(&path, &packed.result.parts, plate)
+                    plater_core::write_single_plate_3mf(&path, &packed.result.parts, plate)
                         .with_context(|| format!("failed to write {}", path))?;
                 }
             }
@@ -169,7 +169,7 @@ pub fn run(args: Args) -> Result<()> {
                 render_progress(CliProgressEvent::OutputWriteStarted {
                     path: &single_file_output_path,
                 })?;
-                plater_core::write_multibed_3mf(
+                plater_core::write_prusa_multibed_3mf(
                     &single_file_output_path,
                     &packed.result.parts,
                     &packed.result.plates,
