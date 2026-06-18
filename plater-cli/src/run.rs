@@ -69,11 +69,8 @@ pub fn run(args: Args) -> Result<()> {
         },
     )?;
     let output_format = OutputFormat::from_target(merged.defaults.slicer, merged.defaults.layout);
-    let report_request = resolve_report_request(
-        &merged.defaults.output_dir,
-        args.placement_report.clone(),
-        args.placement_report_format,
-    )?;
+    let report_request =
+        resolve_report_request(&merged.defaults.output_dir, args.placement_report.clone())?;
     if args.dry_run && report_request.is_some() {
         bail!("--placement-report cannot be used with --dry-run");
     }
@@ -299,9 +296,9 @@ fn resolve_project_config_path(path: Option<Utf8PathBuf>) -> Result<Utf8PathBuf>
         (true, true) => bail!(
             "PROJECT_CONFIG was not provided and both plater.toml and prints.toml exist; pass one explicitly"
         ),
-        (false, false) => bail!(
-            "PROJECT_CONFIG was not provided and neither plater.toml nor prints.toml exists"
-        ),
+        (false, false) => {
+            bail!("PROJECT_CONFIG was not provided and neither plater.toml nor prints.toml exists")
+        }
     }
 }
 

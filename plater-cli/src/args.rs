@@ -3,7 +3,6 @@ use clap::{Parser, Subcommand};
 use clap_complete::Shell;
 
 use crate::config::{Layout, Slicer};
-use crate::placement_report::PlacementReportFormat;
 
 /// Top-level subcommands.
 #[derive(Debug, Subcommand)]
@@ -65,10 +64,6 @@ pub struct Args {
     /// Write a placement report under the output directory, optionally with this filename.
     #[arg(short = 'r', long, value_name = "FILENAME", num_args = 0..=1)]
     pub placement_report: Option<Option<String>>,
-
-    /// Serialization format for `--placement-report`.
-    #[arg(long, value_enum)]
-    pub placement_report_format: Option<PlacementReportFormat>,
 
     /// Explicit global config file to merge before the project config.
     #[arg(long = "config")]

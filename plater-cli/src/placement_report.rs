@@ -46,23 +46,31 @@ pub struct PlacementReportRequest {
 pub fn resolve_report_request(
     output_dir: &Utf8Path,
     placement_report: Option<Option<String>>,
-    format: Option<PlacementReportFormat>,
 ) -> Result<Option<PlacementReportRequest>> {
     let Some(filename) = placement_report else {
-        if format.is_some() {
-            bail!("--placement-report-format requires --placement-report");
-        }
         return Ok(None);
     };
 
-    let format = format.unwrap_or(PlacementReportFormat::Json);
-    let filename = filename.unwrap_or_else(|| format.default_filename().to_owned());
+    let filename =
+        filename.unwrap_or_else(|| PlacementReportFormat::Json.default_filename().to_owned());
     validate_plain_report_filename(&filename)?;
+    let format = infer_report_format(&filename)?;
 
     Ok(Some(PlacementReportRequest {
         path: output_dir.join(filename),
         format,
     }))
+}
+
+fn infer_report_format(filename: &str) -> Result<PlacementReportFormat> {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        Ok(PlacementReportFormat::Json)
+    } else if lower.ends_with(".csv") {
+        Ok(PlacementReportFormat::Csv)
+    } else {
+        bail!("placement report filename must end in .json or .csv: {filename}");
+    }
 }
 
 /// Source kind written to placement reports.
@@ -542,54 +550,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn report_request_uses_default_filename_from_format() {
+    fn report_request_uses_default_json_filename() {
         let output = Utf8Path::new("output");
 
-        let request = resolve_report_request(output, Some(None), Some(PlacementReportFormat::Csv))
+        let request = resolve_report_request(output, Some(None)).unwrap().unwrap();
+
+        assert_eq!(request.path, Utf8PathBuf::from("output/report.json"));
+        assert_eq!(request.format, PlacementReportFormat::Json);
+    }
+
+    #[test]
+    fn explicit_report_filename_is_literal_and_format_is_inferred() {
+        let output = Utf8Path::new("output");
+
+        let request = resolve_report_request(output, Some(Some("custom.CSV".to_owned())))
             .unwrap()
             .unwrap();
 
-        assert_eq!(request.path, Utf8PathBuf::from("output/report.csv"));
+        assert_eq!(request.path, Utf8PathBuf::from("output/custom.CSV"));
         assert_eq!(request.format, PlacementReportFormat::Csv);
     }
 
     #[test]
-    fn explicit_report_filename_is_literal_and_format_wins() {
-        let output = Utf8Path::new("output");
+    fn explicit_report_filename_requires_known_extension() {
+        let error =
+            resolve_report_request(Utf8Path::new("output"), Some(Some("custom.txt".to_owned())))
+                .unwrap_err();
 
-        let request = resolve_report_request(
-            output,
-            Some(Some("custom.json".to_owned())),
-            Some(PlacementReportFormat::Csv),
-        )
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(request.path, Utf8PathBuf::from("output/custom.json"));
-        assert_eq!(request.format, PlacementReportFormat::Csv);
-    }
-
-    #[test]
-    fn report_format_without_report_is_rejected() {
-        let error = resolve_report_request(
-            Utf8Path::new("output"),
-            None,
-            Some(PlacementReportFormat::Csv),
-        )
-        .unwrap_err();
-
-        assert!(error.to_string().contains("requires --placement-report"));
+        assert!(error.to_string().contains("must end in .json or .csv"));
     }
 
     #[test]
     fn path_like_report_filenames_are_rejected() {
         for filename in ["", ".", "..", "../x.json", "nested/x.json", "x.json/"] {
-            let error = resolve_report_request(
-                Utf8Path::new("output"),
-                Some(Some(filename.to_owned())),
-                None,
-            )
-            .unwrap_err();
+            let error =
+                resolve_report_request(Utf8Path::new("output"), Some(Some(filename.to_owned())))
+                    .unwrap_err();
 
             assert!(
                 error.to_string().contains("plain filename"),

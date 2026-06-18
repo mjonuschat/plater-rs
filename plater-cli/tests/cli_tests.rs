@@ -309,24 +309,6 @@ fn concurrency_zero_is_rejected() {
 }
 
 #[test]
-fn placement_report_format_requires_placement_report() {
-    let temp = tempdir().unwrap();
-    let config = temp.path().join("prints.toml");
-    fs::write(&config, "").unwrap();
-
-    Command::cargo_bin("plater-rs")
-        .unwrap()
-        .arg(&config)
-        .arg("--placement-report-format")
-        .arg("csv")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "--placement-report-format requires --placement-report",
-        ));
-}
-
-#[test]
 fn dry_run_rejects_placement_report() {
     let temp = tempdir().unwrap();
     let config = temp.path().join("prints.toml");
@@ -715,14 +697,13 @@ fn placement_report_writes_csv_with_custom_literal_filename() {
         .arg(&config)
         .arg("--output-dir")
         .arg(&output)
-        .arg("--placement-report=custom.json")
-        .arg("--placement-report-format")
-        .arg("csv")
+        .arg("--placement-report")
+        .arg("custom.csv")
         .assert()
         .success();
 
-    assert!(output.join("custom.json").exists());
-    let mut reader = csv::Reader::from_path(output.join("custom.json")).unwrap();
+    assert!(output.join("custom.csv").exists());
+    let mut reader = csv::Reader::from_path(output.join("custom.csv")).unwrap();
     let headers = reader.headers().unwrap().clone();
     let rows = reader
         .records()
@@ -753,6 +734,71 @@ fn placement_report_writes_csv_with_custom_literal_filename() {
     assert_eq!(field("keep_out_zones"), "40,40,45,45");
     assert!(field("x_mm").parse::<f64>().unwrap() >= 5.0);
     assert!(field("y_mm").parse::<f64>().unwrap() >= 5.0);
+}
+
+#[test]
+fn placement_report_format_is_inferred_from_extension() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    write_square_stl(&input.join("square.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 50, y = 50 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .args(["--placement-report", "placements.JSON"])
+        .assert()
+        .success();
+    assert!(output.join("placements.JSON").exists());
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .args(["--placement-report", "placements.txt"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "placement report filename must end in .json or .csv",
+        ));
+}
+
+#[test]
+fn placement_report_space_form_treats_next_token_as_report_name() {
+    let temp = tempdir().unwrap();
+    fs::write(temp.path().join("prints.toml"), "").unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .current_dir(temp.path())
+        .args(["--placement-report", "someconfig.toml"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "placement report filename must end in .json or .csv: someconfig.toml",
+        ));
 }
 
 #[test]
