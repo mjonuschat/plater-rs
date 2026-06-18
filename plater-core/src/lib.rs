@@ -21,7 +21,7 @@ pub use model::{
     Point3, PrinterProfile, ResolvedPart, Triangle, UsableRect,
 };
 pub use nest::{nest_parts, nest_parts_with_progress};
-pub use output::{write_prusa_multibed_3mf, write_single_plate_3mf};
+pub use output::{write_orca_multibed_3mf, write_prusa_multibed_3mf, write_single_plate_3mf};
 pub use progress::PackProgress;
 
 use crate::transform::apply_model_transform;

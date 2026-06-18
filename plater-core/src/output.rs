@@ -29,7 +29,39 @@ pub fn write_prusa_multibed_3mf(
     write_model_archive(path, &model)
 }
 
+/// Writes all physical plates as one OrcaSlicer/Bambu-style multi-plate 3MF archive.
+pub fn write_orca_multibed_3mf(
+    path: &Utf8Path,
+    parts: &[PackablePart],
+    plates: &[Plate],
+) -> Result<(), PackError> {
+    let ids = orca_ids(path, parts, plates)?;
+    let model = build_orca_multibed_model(path, parts, plates, &ids)?;
+    let settings = build_orca_model_settings(parts, plates, &ids);
+    write_model_archive_with_entries(
+        path,
+        &model,
+        &[ZipTextEntry {
+            name: "Metadata/model_settings.config",
+            content: &settings,
+        }],
+    )
+}
+
 fn write_model_archive(path: &Utf8Path, model: &str) -> Result<(), PackError> {
+    write_model_archive_with_entries(path, model, &[])
+}
+
+struct ZipTextEntry<'a> {
+    name: &'a str,
+    content: &'a str,
+}
+
+fn write_model_archive_with_entries(
+    path: &Utf8Path,
+    model: &str,
+    extra_entries: &[ZipTextEntry<'_>],
+) -> Result<(), PackError> {
     if let Some(parent) = path.parent()
         && !parent.as_str().is_empty()
     {
@@ -49,6 +81,9 @@ fn write_model_archive(path: &Utf8Path, model: &str) -> Result<(), PackError> {
     )?;
     write_zip_entry(&mut zip, path, "_rels/.rels", RELATIONSHIPS, options)?;
     write_zip_entry(&mut zip, path, "3D/3dmodel.model", model, options)?;
+    for entry in extra_entries {
+        write_zip_entry(&mut zip, path, entry.name, entry.content, options)?;
+    }
     zip.finish()
         .map_err(|error| output_write_error(path, error))?;
 
@@ -240,6 +275,148 @@ fn multibed_part_object_ids(
         .enumerate()
         .map(|(offset, part_index)| (part_index, offset + 1))
         .collect())
+}
+
+#[derive(Debug)]
+struct OrcaIds {
+    part_object_ids: BTreeMap<usize, usize>,
+    instance_ids: BTreeMap<(usize, usize, usize), usize>,
+    identify_ids: BTreeMap<(usize, usize), usize>,
+}
+
+fn orca_ids(
+    path: &Utf8Path,
+    parts: &[PackablePart],
+    plates: &[Plate],
+) -> Result<OrcaIds, PackError> {
+    let part_object_ids = multibed_part_object_ids(path, parts, plates)?;
+    let mut next_instance_by_part: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut instance_ids = BTreeMap::new();
+    let mut identify_ids = BTreeMap::new();
+    let mut next_identify_id = 1usize;
+
+    for plate in plates {
+        for (placement_offset, placement) in plate.placements.iter().enumerate() {
+            if placement.part_index >= parts.len() {
+                return Err(output_write_message(
+                    path,
+                    format!(
+                        "placement references missing part index {}",
+                        placement.part_index
+                    ),
+                ));
+            }
+            let instance_id = next_instance_by_part
+                .entry(placement.part_index)
+                .or_insert(0);
+            instance_ids.insert(
+                (plate.index, placement_offset, placement.part_index),
+                *instance_id,
+            );
+            *instance_id += 1;
+            identify_ids.insert((plate.index, placement_offset), next_identify_id);
+            next_identify_id += 1;
+        }
+    }
+
+    Ok(OrcaIds {
+        part_object_ids,
+        instance_ids,
+        identify_ids,
+    })
+}
+
+fn build_orca_multibed_model(
+    path: &Utf8Path,
+    parts: &[PackablePart],
+    plates: &[Plate],
+    ids: &OrcaIds,
+) -> Result<String, PackError> {
+    let mut model = String::new();
+    model.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    model.push('\n');
+    model.push_str(
+        r#"<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">"#,
+    );
+    model.push('\n');
+    model.push_str("  <resources>\n");
+
+    for (&part_index, &object_id) in &ids.part_object_ids {
+        write_mesh_object(&mut model, object_id, &parts[part_index]);
+    }
+
+    model.push_str("  </resources>\n");
+    model.push_str("  <build>\n");
+    for plate in plates {
+        for placement in &plate.placements {
+            let object_id = ids.part_object_ids[&placement.part_index];
+            let transform =
+                placement_transform(path, &parts[placement.part_index], *placement, 0.0, 0.0)?;
+            model.push_str(&format!(
+                "    <item objectid=\"{}\" transform=\"{}\" printable=\"1\"/>\n",
+                object_id, transform
+            ));
+        }
+    }
+    model.push_str("  </build>\n");
+    model.push_str("</model>\n");
+
+    Ok(model)
+}
+
+fn build_orca_model_settings(parts: &[PackablePart], plates: &[Plate], ids: &OrcaIds) -> String {
+    let mut settings = String::new();
+    settings.push_str(r#"<?xml version="1.0" encoding="UTF-8"?>"#);
+    settings.push('\n');
+    settings.push_str("<config>\n");
+
+    for (&part_index, &object_id) in &ids.part_object_ids {
+        settings.push_str(&format!("  <object id=\"{}\">\n", object_id));
+        settings.push_str(&format!(
+            "    <metadata key=\"name\" value=\"{}\"/>\n",
+            escape_xml_attr(&parts[part_index].display_name)
+        ));
+        settings.push_str("  </object>\n");
+    }
+
+    for plate in plates {
+        settings.push_str("  <plate>\n");
+        settings.push_str(&format!(
+            "    <metadata key=\"plater_id\" value=\"{}\"/>\n",
+            plate.index
+        ));
+        settings.push_str(&format!(
+            "    <metadata key=\"plater_name\" value=\"plate_{:03}\"/>\n",
+            plate.index
+        ));
+        settings.push_str("    <metadata key=\"locked\" value=\"false\"/>\n");
+        for (placement_offset, placement) in plate.placements.iter().enumerate() {
+            let object_id = ids.part_object_ids[&placement.part_index];
+            let instance_id =
+                ids.instance_ids[&(plate.index, placement_offset, placement.part_index)];
+            let identify_id = ids.identify_ids[&(plate.index, placement_offset)];
+            settings.push_str("    <model_instance>\n");
+            settings.push_str(&format!(
+                "      <metadata key=\"object_id\" value=\"{}\"/>\n",
+                object_id
+            ));
+            settings.push_str(&format!(
+                "      <metadata key=\"instance_id\" value=\"{}\"/>\n",
+                instance_id
+            ));
+            settings.push_str(&format!(
+                "      <metadata key=\"identify_id\" value=\"{}\"/>\n",
+                identify_id
+            ));
+            settings.push_str("    </model_instance>\n");
+        }
+        settings.push_str("  </plate>\n");
+    }
+
+    settings.push_str("  <assemble>\n");
+    settings.push_str("  </assemble>\n");
+    settings.push_str("</config>\n");
+    settings
 }
 
 fn write_mesh_object(model: &mut String, object_id: usize, part: &PackablePart) {

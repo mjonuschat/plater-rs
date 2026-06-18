@@ -5,7 +5,8 @@ mod fixtures;
 use geo::{Coord, LineString, MultiPolygon, Polygon};
 use plater_core::{
     BedShape, BedSize, Footprint, Mesh, ModelTransform, PackError, PackablePart, PartSource,
-    Placement, Plate, Point3, Triangle, write_prusa_multibed_3mf, write_single_plate_3mf,
+    Placement, Plate, Point3, Triangle, write_orca_multibed_3mf, write_prusa_multibed_3mf,
+    write_single_plate_3mf,
 };
 use tempfile::tempdir;
 use zip::ZipArchive;
@@ -86,6 +87,17 @@ fn read_zip_entry(path: &camino::Utf8Path, name: &str) -> String {
         .read_to_string(&mut content)
         .unwrap();
     content
+}
+
+fn zip_entry_names(path: &camino::Utf8Path) -> Vec<String> {
+    let file = std::fs::File::open(path).unwrap();
+    let mut archive = ZipArchive::new(file).unwrap();
+    let mut names = Vec::new();
+    for index in 0..archive.len() {
+        names.push(archive.by_index(index).unwrap().name().to_owned());
+    }
+    names.sort();
+    names
 }
 
 fn model_vertices(model: &str) -> Vec<(f64, f64, f64)> {
@@ -245,6 +257,78 @@ fn writes_prusa_style_multibed_3mf_zip() {
     assert!(model.contains("transform=\"0 1 0 -1 0 0 0 0 1 415 6 0\" printable=\"1\""));
     assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 5 406 0\" printable=\"1\""));
     assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 405 406 0\" printable=\"1\""));
+}
+
+#[test]
+fn writes_orca_style_multibed_3mf_zip() {
+    let temp = tempdir().unwrap();
+    let path = camino::Utf8PathBuf::from_path_buf(temp.path().join("orca.3mf")).unwrap();
+    let parts = vec![PackablePart {
+        display_name: "gear&one".to_owned(),
+        source: PartSource::Path("gear.stl".into()),
+        transform: ModelTransform::default(),
+        mesh: mesh_with_xy_bounds(0.0, 0.0, 10.0, 10.0),
+        footprint: footprint(0.0, 0.0, 10.0, 10.0),
+    }];
+    let plates = vec![
+        Plate {
+            index: 1,
+            placements: vec![Placement {
+                part_index: 0,
+                x: 5.0,
+                y: 6.0,
+                rotation_degrees: 0,
+            }],
+            utilization: 0.1,
+        },
+        Plate {
+            index: 2,
+            placements: vec![Placement {
+                part_index: 0,
+                x: 7.0,
+                y: 8.0,
+                rotation_degrees: 90,
+            }],
+            utilization: 0.1,
+        },
+    ];
+
+    write_orca_multibed_3mf(&path, &parts, &plates).unwrap();
+
+    assert_eq!(
+        zip_entry_names(&path),
+        vec![
+            "3D/3dmodel.model".to_owned(),
+            "Metadata/model_settings.config".to_owned(),
+            "[Content_Types].xml".to_owned(),
+            "_rels/.rels".to_owned(),
+        ]
+    );
+    let content_types = read_zip_entry(&path, "[Content_Types].xml");
+    let model = read_zip_entry(&path, "3D/3dmodel.model");
+    let settings = read_zip_entry(&path, "Metadata/model_settings.config");
+
+    assert!(content_types.contains("Extension=\"model\""));
+    assert!(!content_types.contains("Extension=\"config\""));
+    assert_eq!(model.matches("<mesh>").count(), 1);
+    assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 5 6 0\" printable=\"1\""));
+    assert!(model.contains("transform=\"0 1 0 -1 0 0 0 0 1 17 8 0\" printable=\"1\""));
+    assert!(settings.contains("<config>"));
+    assert!(settings.contains("<object id=\"1\">"));
+    assert!(settings.contains("key=\"name\" value=\"gear&amp;one\""));
+    assert_eq!(settings.matches("<plate>").count(), 2);
+    assert!(settings.contains("key=\"plater_id\" value=\"1\""));
+    assert!(settings.contains("key=\"plater_id\" value=\"2\""));
+    assert_eq!(settings.matches("<model_instance>").count(), 2);
+    assert!(settings.contains("key=\"object_id\" value=\"1\""));
+    assert!(settings.contains("key=\"instance_id\" value=\"0\""));
+    assert!(settings.contains("key=\"instance_id\" value=\"1\""));
+    assert!(settings.contains("key=\"identify_id\" value=\"1\""));
+    assert!(settings.contains("key=\"identify_id\" value=\"2\""));
+    assert!(settings.contains("<assemble>"));
+    assert!(!settings.contains("filament"));
+    assert!(!settings.contains("gcode"));
+    assert!(!settings.contains("thumbnail"));
 }
 
 #[test]
