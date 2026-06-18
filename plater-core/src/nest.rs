@@ -9,11 +9,14 @@ use crate::footprint::{
     CANDIDATE_QUANTIZATION_STEP, GEOMETRY_CLEARANCE_EPSILON, open_ring_coords, quantize,
 };
 use crate::{
-    KeepOutZone, PackError, PackProgress, PackablePart, Placement, PlacementRotationStep, Plate,
-    PrinterProfile, UsableRect,
+    BedShape, KeepOutZone, PackError, PackProgress, PackablePart, Placement, PlacementRotationStep,
+    Plate, PrinterProfile, UsableRect,
 };
 
 const AREA_CAPACITY_EPSILON: f64 = 0.000_001;
+const CIRCLE_RADIAL_LOSS_TARGET: f64 = 0.25;
+const CIRCLE_MIN_SEGMENTS: usize = 64;
+const CIRCLE_BOUNDARY_SEED_COUNT: usize = 16;
 const OCCUPANCY_GRID_CELL_SIZE: f64 = 1.0;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +24,7 @@ struct Bed {
     width: f64,
     height: f64,
     usable: UsableRect,
+    shape: BedShape,
     keep_out_zones: Vec<KeepOutZone>,
 }
 
@@ -460,6 +464,7 @@ fn nest_parts_with_progress_options(
         width: printer.bed.x,
         height: printer.bed.y,
         usable,
+        shape: printer.bed_shape,
         keep_out_zones: printer.constraints.keep_out_zones.clone(),
     };
     let mut ordered = instances.to_vec();
@@ -803,17 +808,25 @@ fn bounds_prefilter(
             !aabb_clear(candidate_bounds, existing.bounds, clearance)
         })
         .collect();
-    if overlapping.is_empty()
-        || (candidate_aabb_is_exact
-            && overlapping.iter().all(|existing| {
-                let clearance = required_item_clearance(
-                    spacing,
-                    candidate_tolerance,
-                    existing.simplification_tolerance,
-                );
-                existing.aabb_is_exact
-                    && rectangle_distance(candidate_bounds, existing.bounds) > clearance
-            }))
+    if overlapping.is_empty() {
+        return if bed_is_rectangular(bed) {
+            BoundsPrefilter::Clear
+        } else {
+            BoundsPrefilter::NeedsExact
+        };
+    }
+
+    if bed_is_rectangular(bed)
+        && candidate_aabb_is_exact
+        && overlapping.iter().all(|existing| {
+            let clearance = required_item_clearance(
+                spacing,
+                candidate_tolerance,
+                existing.simplification_tolerance,
+            );
+            existing.aabb_is_exact
+                && rectangle_distance(candidate_bounds, existing.bounds) > clearance
+        })
     {
         BoundsPrefilter::Clear
     } else if candidate_aabb_is_exact
@@ -866,6 +879,53 @@ fn rectangle_distance(left: Rect<f64>, right: Rect<f64>) -> f64 {
     x_gap.hypot(y_gap)
 }
 
+fn circle_segments(radius: f64) -> usize {
+    if !radius.is_finite() || radius <= 0.0 {
+        return CIRCLE_MIN_SEGMENTS;
+    }
+    let ratio = (1.0 - CIRCLE_RADIAL_LOSS_TARGET / radius).clamp(-1.0, 1.0);
+    let angle = ratio.acos();
+    if angle <= 0.0 || !angle.is_finite() {
+        CIRCLE_MIN_SEGMENTS
+    } else {
+        CIRCLE_MIN_SEGMENTS.max((std::f64::consts::PI / angle).ceil() as usize)
+    }
+}
+
+fn circle_polygon(center_x: f64, center_y: f64, radius: f64) -> Option<MultiPolygon<f64>> {
+    if !center_x.is_finite() || !center_y.is_finite() || !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let segments = circle_segments(radius);
+    let mut coords = Vec::with_capacity(segments + 1);
+    for index in 0..segments {
+        let angle = std::f64::consts::TAU * index as f64 / segments as f64;
+        coords.push(Coord {
+            x: center_x + radius * angle.cos(),
+            y: center_y + radius * angle.sin(),
+        });
+    }
+    coords.push(coords[0]);
+    Some(MultiPolygon(vec![Polygon::new(
+        LineString::new(coords),
+        vec![],
+    )]))
+}
+
+fn circular_inner_bed(bed: &Bed, clearance: f64) -> Option<MultiPolygon<f64>> {
+    let BedShape::Circle { .. } = bed.shape else {
+        return None;
+    };
+    let center_x = bed.usable.center_x();
+    let center_y = bed.usable.center_y();
+    let radius = bed.usable.width().min(bed.usable.height()) / 2.0 - clearance;
+    circle_polygon(center_x, center_y, radius)
+}
+
+fn bed_is_rectangular(bed: &Bed) -> bool {
+    matches!(bed.shape, BedShape::Rectangle)
+}
+
 fn generate_candidates(
     bed: &Bed,
     spacing: f64,
@@ -903,6 +963,9 @@ fn generate_candidates(
         for y in bed_ys {
             push_candidate(&mut candidates, bed, x, y, angle_degrees);
         }
+    }
+    if matches!(bed.shape, BedShape::Circle { .. }) {
+        push_circular_bed_seeds(&mut candidates, bed, &candidate_bounds, angle_degrees);
     }
 
     for placed_shape in placed {
@@ -943,6 +1006,55 @@ fn generate_candidates(
     candidates.sort();
     candidates.dedup();
     candidates
+}
+
+fn push_circular_bed_seeds(
+    candidates: &mut Vec<Candidate>,
+    bed: &Bed,
+    candidate_bounds: &Rect<f64>,
+    angle_degrees: u16,
+) {
+    let center_x = bed.usable.center_x();
+    let center_y = bed.usable.center_y();
+    let candidate_center_x = (candidate_bounds.min().x + candidate_bounds.max().x) / 2.0;
+    let candidate_center_y = (candidate_bounds.min().y + candidate_bounds.max().y) / 2.0;
+    push_candidate(
+        candidates,
+        bed,
+        center_x - candidate_center_x,
+        center_y - candidate_center_y,
+        angle_degrees,
+    );
+
+    let radius = bed.usable.width().min(bed.usable.height()) / 2.0;
+    if !radius.is_finite() || radius <= 0.0 {
+        return;
+    }
+    for index in 0..CIRCLE_BOUNDARY_SEED_COUNT {
+        let angle = std::f64::consts::TAU * index as f64 / CIRCLE_BOUNDARY_SEED_COUNT as f64;
+        let anchor = Coord {
+            x: center_x + radius * angle.cos(),
+            y: center_y + radius * angle.sin(),
+        };
+        for corner_x in [candidate_bounds.min().x, candidate_bounds.max().x] {
+            push_candidate(
+                candidates,
+                bed,
+                anchor.x - corner_x,
+                center_y - candidate_center_y,
+                angle_degrees,
+            );
+        }
+        for corner_y in [candidate_bounds.min().y, candidate_bounds.max().y] {
+            push_candidate(
+                candidates,
+                bed,
+                center_x - candidate_center_x,
+                anchor.y - corner_y,
+                angle_degrees,
+            );
+        }
+    }
 }
 
 fn push_candidate(candidates: &mut Vec<Candidate>, bed: &Bed, x: f64, y: f64, angle_degrees: u16) {
@@ -1024,10 +1136,19 @@ fn inside_bed_with_clearance(bed: &Bed, shape: &MultiPolygon<f64>, clearance: f6
     let Some(bounds) = shape.bounding_rect() else {
         return false;
     };
-    bounds.min().x > bed.usable.left + clearance
-        && bounds.min().y > bed.usable.bottom + clearance
-        && bounds.max().x < bed.usable.right - clearance
-        && bounds.max().y < bed.usable.top - clearance
+    if !bounds_inside_bed_with_clearance(bed, bounds, clearance) {
+        return false;
+    }
+    if matches!(bed.shape, BedShape::Circle { .. }) {
+        let Some(inner) = circular_inner_bed(bed, clearance) else {
+            return false;
+        };
+        let Some(circle) = inner.0.first() else {
+            return false;
+        };
+        return shape.0.iter().all(|polygon| circle.contains(polygon));
+    }
+    true
 }
 
 #[derive(Debug, Default)]
@@ -1365,8 +1486,22 @@ mod tests {
                 right: width,
                 top: height,
             },
+            shape: BedShape::Rectangle,
             keep_out_zones: vec![],
         }
+    }
+
+    #[test]
+    fn circle_segment_count_respects_radial_loss_target() {
+        let radius = 300.0;
+        let segments = circle_segments(radius);
+        let radial_loss = radius * (1.0 - (std::f64::consts::PI / segments as f64).cos());
+
+        assert!(segments >= CIRCLE_MIN_SEGMENTS);
+        assert!(
+            radial_loss <= CIRCLE_RADIAL_LOSS_TARGET,
+            "radial loss {radial_loss} exceeded target {CIRCLE_RADIAL_LOSS_TARGET}"
+        );
     }
 
     #[test]

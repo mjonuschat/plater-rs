@@ -120,6 +120,18 @@ fn constrained_printer(width: f64, height: f64, constraints: BedConstraints) -> 
     }
 }
 
+fn circular_printer(diameter: f64) -> PrinterProfile {
+    PrinterProfile {
+        name: "delta".to_owned(),
+        bed: BedSize {
+            x: diameter,
+            y: diameter,
+        },
+        bed_shape: BedShape::Circle { diameter },
+        constraints: BedConstraints::default(),
+    }
+}
+
 #[test]
 fn packer_centers_single_part_on_unconstrained_bed() {
     let parts = vec![rect_part("first", 10.0, 10.0)];
@@ -135,6 +147,89 @@ fn packer_centers_single_part_on_unconstrained_bed() {
 
     assert_close(plates[0].placements[0].x, 35.0);
     assert_close(plates[0].placements[0].y, 35.0);
+}
+
+#[test]
+fn circular_bed_centers_first_part_after_packing() {
+    let parts = vec![rect_part("part", 20.0, 20.0)];
+
+    let plates = nest_parts(
+        &circular_printer(100.0),
+        0.0,
+        PlacementRotationStep::None,
+        &parts,
+        &[0],
+    )
+    .unwrap();
+
+    assert_eq!(plates.len(), 1);
+    let placement = plates[0].placements[0];
+    assert_close(placement.x, 40.0);
+    assert_close(placement.y, 40.0);
+}
+
+#[test]
+fn circular_bed_rejects_part_that_only_fits_bounding_square_corner() {
+    let parts = vec![rect_part("corner-only", 36.0, 36.0)];
+
+    let error = nest_parts(
+        &circular_printer(50.0),
+        0.0,
+        PlacementRotationStep::None,
+        &parts,
+        &[0],
+    )
+    .unwrap_err();
+
+    assert!(matches!(error, PackError::PartDoesNotFit { .. }));
+}
+
+#[test]
+fn circular_bed_scalar_margin_shrinks_usable_radius() {
+    let parts = vec![rect_part("too-wide-after-margin", 60.0, 60.0)];
+    let printer = PrinterProfile {
+        name: "delta".to_owned(),
+        bed: BedSize { x: 100.0, y: 100.0 },
+        bed_shape: BedShape::Circle { diameter: 100.0 },
+        constraints: BedConstraints {
+            margins: BedMargins::all(10.0),
+            keep_out_zones: vec![],
+        },
+    };
+
+    let error = nest_parts(&printer, 0.0, PlacementRotationStep::None, &parts, &[0]).unwrap_err();
+
+    assert!(matches!(error, PackError::PartDoesNotFit { .. }));
+}
+
+#[test]
+fn circular_bed_keep_out_zone_blocks_center_target() {
+    let parts = vec![rect_part("part", 10.0, 10.0)];
+    let printer = PrinterProfile {
+        name: "delta".to_owned(),
+        bed: BedSize { x: 100.0, y: 100.0 },
+        bed_shape: BedShape::Circle { diameter: 100.0 },
+        constraints: BedConstraints {
+            margins: BedMargins::default(),
+            keep_out_zones: vec![KeepOutZone {
+                left: 40.0,
+                bottom: 40.0,
+                right: 60.0,
+                top: 60.0,
+            }],
+        },
+    };
+
+    let plates = nest_parts(&printer, 0.0, PlacementRotationStep::None, &parts, &[0]).unwrap();
+
+    assert_eq!(plates.len(), 1);
+    let placement = plates[0].placements[0];
+    assert!(
+        placement.x + 10.0 <= 40.0
+            || placement.x >= 60.0
+            || placement.y + 10.0 <= 40.0
+            || placement.y >= 60.0
+    );
 }
 
 #[test]
