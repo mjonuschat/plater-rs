@@ -8,7 +8,7 @@ use super::{
 #[derive(Debug, Clone, Default)]
 pub(super) struct PlateCache {
     pub(super) indexed_placed: Vec<IndexedPlacedShape>,
-    pub(super) occupancy_grids: Vec<OccupancyGridCache>,
+    pub(super) occupancy_grid: Option<OccupancyGridCache>,
 }
 
 impl PlateCache {
@@ -25,7 +25,7 @@ impl PlateCache {
                 ),
             });
         };
-        for grid in &mut self.occupancy_grids {
+        if let Some(grid) = &mut self.occupancy_grid {
             grid.rasterize_placed(&indexed);
         }
         self.indexed_placed.push(indexed);
@@ -38,22 +38,20 @@ impl PlateCache {
         spacing: f64,
         candidate_tolerance: f64,
         static_forbidden: &[IndexedPlacedShape],
-    ) -> usize {
-        let spacing_bits = spacing.to_bits();
-        let candidate_tolerance_bits = candidate_tolerance.to_bits();
-        if let Some(index) = self.occupancy_grids.iter().position(|grid| {
-            grid.spacing_bits == spacing_bits
-                && grid.candidate_tolerance_bits == candidate_tolerance_bits
-        }) {
-            return index;
+    ) -> &OccupancyGridCache {
+        if self.occupancy_grid.is_none() {
+            let mut all_forbidden = static_forbidden.to_vec();
+            all_forbidden.extend_from_slice(&self.indexed_placed);
+            self.occupancy_grid = Some(OccupancyGridCache::from_placed(
+                bed,
+                spacing,
+                candidate_tolerance,
+                &all_forbidden,
+            ));
         }
-
-        let mut all_forbidden = static_forbidden.to_vec();
-        all_forbidden.extend_from_slice(&self.indexed_placed);
-        let grid =
-            OccupancyGridCache::from_placed(bed, spacing, candidate_tolerance, &all_forbidden);
-        self.occupancy_grids.push(grid);
-        self.occupancy_grids.len() - 1
+        self.occupancy_grid
+            .as_ref()
+            .expect("occupancy grid was just initialized")
     }
 }
 

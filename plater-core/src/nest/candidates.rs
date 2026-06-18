@@ -110,7 +110,9 @@ pub(super) fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Pla
     let candidate_shape = &parts[part_index].footprint.occupied;
     let candidate_tolerance = parts[part_index].footprint.simplification_tolerance;
     let static_forbidden = indexed_keep_out_shapes(bed);
-    let occupancy_grid_index = options.occupancy_grid.then(|| {
+    let mut indexed_forbidden = static_forbidden.clone();
+    indexed_forbidden.extend_from_slice(&plate_cache.indexed_placed);
+    let occupancy_grid = options.occupancy_grid.then(|| {
         plate_cache.ensure_occupancy_grid(
             bed,
             spacing,
@@ -118,10 +120,7 @@ pub(super) fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Pla
             &static_forbidden,
         )
     });
-    let mut indexed_forbidden = static_forbidden;
-    indexed_forbidden.extend_from_slice(&plate_cache.indexed_placed);
     let indexed_placed = &indexed_forbidden;
-    let occupancy_grid = occupancy_grid_index.map(|index| &plate_cache.occupancy_grids[index]);
     let mut best: Option<(Placement, Rect<f64>)> = None;
 
     for angle_degrees in rotation_step.angles() {

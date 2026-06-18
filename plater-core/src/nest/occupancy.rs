@@ -13,9 +13,7 @@ pub(super) struct OccupancyGridCache {
     height: usize,
     pub(super) cell_size: f64,
     spacing: f64,
-    pub(super) spacing_bits: u64,
     candidate_tolerance: f64,
-    pub(super) candidate_tolerance_bits: u64,
     cells: Vec<u64>,
 }
 
@@ -34,9 +32,7 @@ impl OccupancyGridCache {
             height,
             cell_size: OCCUPANCY_GRID_CELL_SIZE,
             spacing,
-            spacing_bits: spacing.to_bits(),
             candidate_tolerance,
-            candidate_tolerance_bits: candidate_tolerance.to_bits(),
             cells: vec![0; cell_words],
         };
         for placed in placed {
