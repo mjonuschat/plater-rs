@@ -162,6 +162,72 @@ fn dry_run_reports_manifest_parts_in_manifest_order() {
 }
 
 #[test]
+fn omitted_project_config_uses_single_conventional_file_in_cwd() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    fs::create_dir_all(&input).unwrap();
+    fs::write(input.join("gear.stl"), b"solid empty\nendsolid empty\n").unwrap();
+    fs::write(
+        temp.path().join("prints.toml"),
+        format!(
+            r#"
+            [[sets]]
+            name = "listed"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .current_dir(temp.path())
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Set: listed"));
+}
+
+#[test]
+fn omitted_project_config_errors_when_none_or_both_exist() {
+    let none = tempdir().unwrap();
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .current_dir(none.path())
+        .arg("--dry-run")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "PROJECT_CONFIG was not provided and neither plater.toml nor prints.toml exists",
+        ));
+
+    let both = tempdir().unwrap();
+    fs::write(both.path().join("plater.toml"), "").unwrap();
+    fs::write(both.path().join("prints.toml"), "").unwrap();
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .current_dir(both.path())
+        .arg("--dry-run")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "PROJECT_CONFIG was not provided and both plater.toml and prints.toml exist",
+        ));
+}
+
+#[test]
+fn completions_subcommand_writes_shell_script_without_config() {
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .args(["completions", "bash"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("plater-rs"))
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
 fn selected_missing_set_is_actionable_error() {
     let temp = tempdir().unwrap();
     let config = temp.path().join("prints.toml");

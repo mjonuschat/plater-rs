@@ -8,11 +8,11 @@ use std::{
 use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use chrono::Local;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use plater_core::{BedSize, PackProgress, PackResult, PrinterProfile, ResolvedPart};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
-use crate::args::Args;
+use crate::args::{Args, Command};
 use crate::config::{
     CliOverrides, Layout, ResolvedSetConfig, Slicer, SourceConfig, load_project_config,
     merge_configs, set_model_transform,
@@ -37,11 +37,12 @@ pub fn run_from_env() -> Result<()> {
 /// `--dry-run` stops after config resolution and discovery. A normal run loads meshes, extracts
 /// footprints, packs each selected set, and writes one 3MF file per produced plate.
 pub fn run(args: Args) -> Result<()> {
+    if let Some(command) = args.command {
+        return run_command(command);
+    }
+
     let command_started = Instant::now();
-    let project_config_path = args
-        .project_config_path
-        .clone()
-        .context("PROJECT_CONFIG was not provided")?;
+    let project_config_path = resolve_project_config_path(args.project_config_path.clone())?;
     let project_dir = project_config_path
         .parent()
         .map(Utf8PathBuf::from)
@@ -272,6 +273,36 @@ pub fn run(args: Args) -> Result<()> {
     })?;
 
     Ok(())
+}
+
+fn run_command(command: Command) -> Result<()> {
+    match command {
+        Command::Completions { shell } => {
+            let mut command = Args::command();
+            let name = command.get_name().to_owned();
+            clap_complete::generate(shell, &mut command, name, &mut std::io::stdout());
+            Ok(())
+        }
+    }
+}
+
+fn resolve_project_config_path(path: Option<Utf8PathBuf>) -> Result<Utf8PathBuf> {
+    if let Some(path) = path {
+        return Ok(path);
+    }
+
+    let plater = Utf8PathBuf::from("plater.toml");
+    let prints = Utf8PathBuf::from("prints.toml");
+    match (plater.exists(), prints.exists()) {
+        (true, false) => Ok(plater),
+        (false, true) => Ok(prints),
+        (true, true) => bail!(
+            "PROJECT_CONFIG was not provided and both plater.toml and prints.toml exist; pass one explicitly"
+        ),
+        (false, false) => bail!(
+            "PROJECT_CONFIG was not provided and neither plater.toml nor prints.toml exists"
+        ),
+    }
 }
 
 fn pack_discovered_sets(
