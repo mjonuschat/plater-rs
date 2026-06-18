@@ -178,7 +178,18 @@ pub fn run(args: Args) -> Result<()> {
                 .with_context(|| format!("failed to write {}", single_file_output_path))?;
             }
             OutputFormat::OrcaSlicerMulti => {
-                bail!("orcaslicer multi-plate output is not implemented yet");
+                if replacement.overwrite {
+                    remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)?;
+                }
+                render_progress(CliProgressEvent::OutputWriteStarted {
+                    path: &single_file_output_path,
+                })?;
+                plater_core::write_orca_multibed_3mf(
+                    &single_file_output_path,
+                    &packed.result.parts,
+                    &packed.result.plates,
+                )
+                .with_context(|| format!("failed to write {}", single_file_output_path))?;
             }
         }
 

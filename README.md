@@ -131,8 +131,10 @@ The compatibility per-plate mode uses:
 output/<printer>/<set>/plate_001.3mf
 ```
 
-`slicer = "orcaslicer"` is accepted for per-plate output. OrcaSlicer multi-plate
-output is not implemented yet.
+`slicer = "orcaslicer"` is accepted for per-plate output and for multi-plate
+arrangement-only output. OrcaSlicer multi-plate output writes Bambu/Orca plate
+membership metadata but does not embed slicer profiles, materials, thumbnails,
+G-code, or upload metadata.
 
 Global config loading:
 

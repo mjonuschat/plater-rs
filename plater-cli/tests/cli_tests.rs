@@ -1446,52 +1446,45 @@ fn explicit_prusaslicer_multi_layout_writes_one_project_file_per_set() {
 }
 
 #[test]
-fn orcaslicer_multi_layout_fails_until_writer_exists() {
+fn orcaslicer_multi_layout_writes_one_project_file_per_set() {
     let temp = tempdir().unwrap();
-    let input = temp.path().join("input");
-    let output = temp.path().join("output");
-    fs::create_dir_all(&input).unwrap();
+    let source_dir = temp.path().join("parts");
+    let output_dir = temp.path().join("output");
+    fs::create_dir(&source_dir).unwrap();
+    write_square_stl(&source_dir.join("gear.stl"));
+    let project = temp.path().join("prints.toml");
     fs::write(
-        input.join("square.stl"),
-        "solid square\n\
-         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 0 0\n vertex 10 10 0\n endloop\n endfacet\n\
-         facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 10 10 0\n vertex 0 10 0\n endloop\n endfacet\n\
-         endsolid square\n",
-    )
-    .unwrap();
+        &project,
+        r#"
+        [defaults]
+        slicer = "orcaslicer"
+        layout = "multi"
 
-    let config = temp.path().join("prints.toml");
-    fs::write(
-        &config,
-        format!(
-            r#"
-            [printers.mk4]
-            bed = {{ x = 25, y = 15 }}
+        [printers.mini]
+        bed = { x = 100, y = 100 }
 
-            [[sets]]
-            name = "brackets"
-            printer = "mk4"
-            source = {{ type = "directories", directories = ["{}"] }}
-            "#,
-            input.display()
-        ),
+        [[sets]]
+        name = "gears"
+        printer = "mini"
+        source = { type = "directories", directories = ["parts"] }
+        "#,
     )
     .unwrap();
 
     Command::cargo_bin("plater-rs")
         .unwrap()
-        .arg(&config)
+        .arg(&project)
+        .arg("--no-global-config")
         .arg("--output-dir")
-        .arg(&output)
-        .arg("--slicer")
-        .arg("orcaslicer")
-        .arg("--layout")
-        .arg("multi")
+        .arg(&output_dir)
         .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "orcaslicer multi-plate output is not implemented yet",
-        ));
+        .success();
+
+    let output = output_dir.join("mini/gears.3mf");
+    assert!(output.exists(), "expected Orca multi output at {output:?}");
+    let file = std::fs::File::open(output).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    assert!(archive.by_name("Metadata/model_settings.config").is_ok());
 }
 
 #[test]
