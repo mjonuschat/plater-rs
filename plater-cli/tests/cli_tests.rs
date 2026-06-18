@@ -484,6 +484,55 @@ fn full_run_prints_progress_to_stderr() {
 }
 
 #[test]
+fn quiet_suppresses_progress_but_keeps_errors() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    write_square_stl(&input.join("square.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 25, y = 25 }}
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--quiet")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Wrote 1 plate"))
+        .stderr(predicate::str::is_empty());
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--quiet")
+        .assert()
+        .failure()
+        .code(3)
+        .stderr(predicate::str::contains("output path already exists"));
+}
+
+#[test]
 fn placement_report_writes_default_json_report() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");

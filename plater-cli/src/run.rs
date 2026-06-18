@@ -135,7 +135,7 @@ pub fn run(args: Args) -> CliResult<()> {
     let packing_pool = build_packing_pool(args.threads).map_err(errors::environment)?;
     let thread_count = packing_pool.current_num_threads();
     let packed_sets = packing_pool
-        .install(|| pack_discovered_sets(discovered, &merged, args.concurrency))
+        .install(|| pack_discovered_sets(discovered, &merged, args.concurrency, args.quiet))
         .map_err(errors::packing)?;
 
     let replacement = OutputReplacement {
@@ -175,9 +175,11 @@ pub fn run(args: Args) -> CliResult<()> {
                         remove_for_overwrite(&merged.defaults.output_dir, &path)
                             .map_err(errors::output)?;
                     }
-                    render_progress(CliProgressEvent::OutputWriteStarted { path: &path })
-                        .map_err(anyhow::Error::from)
-                        .map_err(errors::environment)?;
+                    emit_progress(
+                        args.quiet,
+                        CliProgressEvent::OutputWriteStarted { path: &path },
+                    )
+                    .map_err(errors::environment)?;
                     plater_core::write_single_plate_3mf(&path, &packed.result.parts, plate)
                         .with_context(|| format!("failed to write {}", path))
                         .map_err(errors::output)?;
@@ -188,10 +190,12 @@ pub fn run(args: Args) -> CliResult<()> {
                     remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)
                         .map_err(errors::output)?;
                 }
-                render_progress(CliProgressEvent::OutputWriteStarted {
-                    path: &single_file_output_path,
-                })
-                .map_err(anyhow::Error::from)
+                emit_progress(
+                    args.quiet,
+                    CliProgressEvent::OutputWriteStarted {
+                        path: &single_file_output_path,
+                    },
+                )
                 .map_err(errors::environment)?;
                 plater_core::write_prusa_multibed_3mf(
                     &single_file_output_path,
@@ -207,10 +211,12 @@ pub fn run(args: Args) -> CliResult<()> {
                     remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)
                         .map_err(errors::output)?;
                 }
-                render_progress(CliProgressEvent::OutputWriteStarted {
-                    path: &single_file_output_path,
-                })
-                .map_err(anyhow::Error::from)
+                emit_progress(
+                    args.quiet,
+                    CliProgressEvent::OutputWriteStarted {
+                        path: &single_file_output_path,
+                    },
+                )
                 .map_err(errors::environment)?;
                 plater_core::write_orca_multibed_3mf(
                     &single_file_output_path,
@@ -231,12 +237,14 @@ pub fn run(args: Args) -> CliResult<()> {
                 &packed.result.warnings,
             )
         );
-        render_progress(CliProgressEvent::SetCompleted {
-            set_name: &packed.set.name,
-            plate_count: packed.result.plates.len(),
-            elapsed_seconds: packed.elapsed_seconds,
-        })
-        .map_err(anyhow::Error::from)
+        emit_progress(
+            args.quiet,
+            CliProgressEvent::SetCompleted {
+                set_name: &packed.set.name,
+                plate_count: packed.result.plates.len(),
+                elapsed_seconds: packed.elapsed_seconds,
+            },
+        )
         .map_err(errors::environment)?;
     }
 
@@ -295,10 +303,12 @@ pub fn run(args: Args) -> CliResult<()> {
             .map_err(errors::output)?;
     }
 
-    render_progress(CliProgressEvent::CommandCompleted {
-        elapsed_seconds: command_started.elapsed().as_secs_f64(),
-    })
-    .map_err(anyhow::Error::from)
+    emit_progress(
+        args.quiet,
+        CliProgressEvent::CommandCompleted {
+            elapsed_seconds: command_started.elapsed().as_secs_f64(),
+        },
+    )
     .map_err(errors::environment)?;
 
     Ok(())
@@ -312,6 +322,14 @@ fn run_command(command: Command) -> Result<()> {
             clap_complete::generate(shell, &mut command, name, &mut std::io::stdout());
             Ok(())
         }
+    }
+}
+
+fn emit_progress(quiet: bool, event: CliProgressEvent<'_>) -> Result<()> {
+    if quiet {
+        Ok(())
+    } else {
+        render_progress(event).map_err(anyhow::Error::from)
     }
 }
 
@@ -338,15 +356,16 @@ fn pack_discovered_sets(
     discovered: Vec<DiscoveredSet>,
     merged: &crate::config::ResolvedConfig,
     concurrency: usize,
+    quiet: bool,
 ) -> Result<Vec<PackedSet>> {
     if concurrency == 1 || discovered.len() <= 1 {
         return discovered
             .into_iter()
-            .map(|set| pack_one_set(merged, set))
+            .map(|set| pack_one_set(merged, set, quiet))
             .collect();
     }
 
-    pack_discovered_sets_parallel(discovered, merged, concurrency)
+    pack_discovered_sets_parallel(discovered, merged, concurrency, quiet)
 }
 
 fn build_packing_pool(threads: Option<usize>) -> Result<ThreadPool> {
@@ -363,6 +382,7 @@ fn pack_discovered_sets_parallel(
     discovered: Vec<DiscoveredSet>,
     merged: &crate::config::ResolvedConfig,
     concurrency: usize,
+    quiet: bool,
 ) -> Result<Vec<PackedSet>> {
     let worker_count = concurrency.min(discovered.len());
     let queue = Arc::new(Mutex::new(
@@ -381,7 +401,7 @@ fn pack_discovered_sets_parallel(
                         break;
                     };
                     let index = discovered_set.index;
-                    let result = pack_one_set(merged, discovered_set);
+                    let result = pack_one_set(merged, discovered_set, quiet);
                     results.lock().unwrap().push((index, result));
                 }
             });
@@ -398,6 +418,7 @@ fn pack_discovered_sets_parallel(
 fn pack_one_set(
     merged: &crate::config::ResolvedConfig,
     discovered_set: DiscoveredSet,
+    quiet: bool,
 ) -> Result<PackedSet> {
     let set = discovered_set.set;
     let parts = discovered_set.parts;
@@ -409,11 +430,14 @@ fn pack_one_set(
     let set_started = Instant::now();
     let file_count = parts.len();
     let instance_count = parts.iter().map(|part| part.quantity).sum::<usize>();
-    render_progress(CliProgressEvent::SetStarted {
-        set_name: &set.name,
-        file_count,
-        instance_count,
-    })?;
+    emit_progress(
+        quiet,
+        CliProgressEvent::SetStarted {
+            set_name: &set.name,
+            file_count,
+            instance_count,
+        },
+    )?;
 
     let request = plater_core::PackRequest {
         set_name: set.name.clone(),
@@ -429,30 +453,39 @@ fn pack_one_set(
             total,
             display_name,
         } => {
-            let _ = render_progress(CliProgressEvent::PartPrepared {
-                set_name: &set.name,
-                current,
-                total,
-                display_name: &display_name,
-            });
+            let _ = emit_progress(
+                quiet,
+                CliProgressEvent::PartPrepared {
+                    set_name: &set.name,
+                    current,
+                    total,
+                    display_name: &display_name,
+                },
+            );
         }
         PackProgress::PackingStarted { instance_count } => {
-            let _ = render_progress(CliProgressEvent::PackingStarted {
-                set_name: &set.name,
-                instance_count,
-            });
+            let _ = emit_progress(
+                quiet,
+                CliProgressEvent::PackingStarted {
+                    set_name: &set.name,
+                    instance_count,
+                },
+            );
         }
         PackProgress::PlacementStarted {
             current,
             total,
             display_name,
         } => {
-            let _ = render_progress(CliProgressEvent::PlacementStarted {
-                set_name: &set.name,
-                current,
-                total,
-                display_name: &display_name,
-            });
+            let _ = emit_progress(
+                quiet,
+                CliProgressEvent::PlacementStarted {
+                    set_name: &set.name,
+                    current,
+                    total,
+                    display_name: &display_name,
+                },
+            );
         }
     })
     .with_context(|| format!("failed to pack set {}", set.name))?;
