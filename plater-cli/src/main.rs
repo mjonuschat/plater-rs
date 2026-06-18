@@ -1,6 +1,9 @@
-fn main() {
-    if let Err(error) = plater_cli::run::run_from_env() {
-        eprintln!("{error:#}");
-        std::process::exit(1);
+fn main() -> std::process::ExitCode {
+    match plater_cli::run::run_from_env() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            error.exit_code()
+        }
     }
 }

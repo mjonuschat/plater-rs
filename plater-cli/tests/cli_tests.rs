@@ -833,6 +833,81 @@ fn placement_report_collision_fails_before_discovery() {
 }
 
 #[test]
+fn runtime_errors_use_distinct_exit_codes() {
+    let temp = tempdir().unwrap();
+    let output = temp.path().join("output");
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("report.json"), b"old").unwrap();
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        r#"
+        [[sets]]
+        name = "missing-source"
+        source = { type = "directories", directories = ["./does-not-exist"] }
+        "#,
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--placement-report")
+        .assert()
+        .failure()
+        .code(3)
+        .stderr(predicate::str::contains(
+            "placement report path already exists",
+        ));
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--dry-run")
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "source directory is missing or unreadable",
+        ));
+}
+
+#[test]
+fn part_does_not_fit_exits_as_packing_failure() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    fs::create_dir_all(&input).unwrap();
+    write_square_stl(&input.join("square.stl"));
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.tiny]
+            bed = {{ x = 5, y = 5 }}
+
+            [[sets]]
+            name = "too-big"
+            printer = "tiny"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("failed to pack set too-big"));
+}
+
+#[test]
 fn placement_report_overwrite_replaces_existing_report() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");

@@ -18,6 +18,7 @@ use crate::config::{
     merge_configs, set_model_transform,
 };
 use crate::discover::{discover_manifest, discover_set};
+use crate::errors::{self, CliResult};
 use crate::global_config::{GlobalConfigRequest, load_global_config, system_config_search_dirs};
 use crate::output_control::{OutputReplacement, OutputSet, clean_outputs, remove_for_overwrite};
 use crate::placement_report::{
@@ -28,7 +29,7 @@ use crate::progress::{CliProgressEvent, render_progress};
 use crate::report::dry_run_report;
 
 /// Parses process arguments and executes the CLI command.
-pub fn run_from_env() -> Result<()> {
+pub fn run_from_env() -> CliResult<()> {
     run(Args::parse())
 }
 
@@ -36,19 +37,20 @@ pub fn run_from_env() -> Result<()> {
 ///
 /// `--dry-run` stops after config resolution and discovery. A normal run loads meshes, extracts
 /// footprints, packs each selected set, and writes one 3MF file per produced plate.
-pub fn run(args: Args) -> Result<()> {
+pub fn run(args: Args) -> CliResult<()> {
     if let Some(command) = args.command {
-        return run_command(command);
+        return run_command(command).map_err(errors::environment);
     }
 
     let command_started = Instant::now();
-    let project_config_path = resolve_project_config_path(args.project_config_path.clone())?;
+    let project_config_path =
+        resolve_project_config_path(args.project_config_path.clone()).map_err(errors::usage)?;
     let project_dir = project_config_path
         .parent()
         .map(Utf8PathBuf::from)
         .unwrap_or_else(|| ".".into());
-    let project_text = read_to_string(&project_config_path)?;
-    let project = load_project_config(&project_text)?;
+    let project_text = read_to_string(&project_config_path).map_err(errors::usage)?;
+    let project = load_project_config(&project_text).map_err(errors::usage)?;
 
     let global_request = if args.no_global_config {
         GlobalConfigRequest::Disabled
@@ -57,7 +59,8 @@ pub fn run(args: Args) -> Result<()> {
     } else {
         GlobalConfigRequest::Auto
     };
-    let global = load_global_config(global_request, &system_config_search_dirs())?;
+    let global =
+        load_global_config(global_request, &system_config_search_dirs()).map_err(errors::usage)?;
 
     let merged = merge_configs(
         global,
@@ -67,18 +70,23 @@ pub fn run(args: Args) -> Result<()> {
             slicer: args.slicer,
             layout: args.layout,
         },
-    )?;
+    )
+    .map_err(errors::usage)?;
     let output_format = OutputFormat::from_target(merged.defaults.slicer, merged.defaults.layout);
     let report_request =
-        resolve_report_request(&merged.defaults.output_dir, args.placement_report.clone())?;
+        resolve_report_request(&merged.defaults.output_dir, args.placement_report.clone())
+            .map_err(errors::usage)?;
     if args.dry_run && report_request.is_some() {
-        bail!("--placement-report cannot be used with --dry-run");
+        return Err(errors::usage(anyhow::anyhow!(
+            "--placement-report cannot be used with --dry-run"
+        )));
     }
     preflight_report_output(
         report_request.as_ref(),
         &merged.defaults.output_dir,
         args.overwrite,
-    )?;
+    )
+    .map_err(errors::output)?;
 
     let selected_sets: Vec<_> = if let Some(name) = args.selected_set.as_ref() {
         let matching: Vec<_> = merged
@@ -88,7 +96,9 @@ pub fn run(args: Args) -> Result<()> {
             .cloned()
             .collect();
         if matching.is_empty() {
-            bail!("selected set was not found: {name}");
+            return Err(errors::usage(anyhow::anyhow!(
+                "selected set was not found: {name}"
+            )));
         }
         matching
     } else {
@@ -97,7 +107,7 @@ pub fn run(args: Args) -> Result<()> {
 
     let mut discovered = Vec::new();
     for (index, set) in selected_sets.into_iter().enumerate() {
-        let set_transform = set_model_transform(&merged.defaults, &set)?;
+        let set_transform = set_model_transform(&merged.defaults, &set).map_err(errors::usage)?;
         let parts = match &set.source {
             SourceConfig::Directories { directories } => {
                 let directories = resolve_directories(&project_dir, directories);
@@ -108,7 +118,8 @@ pub fn run(args: Args) -> Result<()> {
                 discover_manifest(&manifest_path, set_transform)
             }
         }
-        .with_context(|| format!("failed to discover set {}", set.name))?;
+        .with_context(|| format!("failed to discover set {}", set.name))
+        .map_err(errors::usage)?;
         discovered.push(DiscoveredSet { index, set, parts });
     }
 
@@ -121,10 +132,11 @@ pub fn run(args: Args) -> Result<()> {
         return Ok(());
     }
 
-    let packing_pool = build_packing_pool(args.threads)?;
+    let packing_pool = build_packing_pool(args.threads).map_err(errors::environment)?;
     let thread_count = packing_pool.current_num_threads();
-    let packed_sets =
-        packing_pool.install(|| pack_discovered_sets(discovered, &merged, args.concurrency))?;
+    let packed_sets = packing_pool
+        .install(|| pack_discovered_sets(discovered, &merged, args.concurrency))
+        .map_err(errors::packing)?;
 
     let replacement = OutputReplacement {
         overwrite: args.overwrite,
@@ -139,7 +151,8 @@ pub fn run(args: Args) -> Result<()> {
                 set: packed.set.name.clone(),
             })
             .collect::<Vec<_>>();
-        clean_outputs(&merged.defaults.output_dir, &project_dir, &output_sets)?;
+        clean_outputs(&merged.defaults.output_dir, &project_dir, &output_sets)
+            .map_err(errors::output)?;
     }
 
     for packed in &packed_sets {
@@ -159,42 +172,54 @@ pub fn run(args: Args) -> Result<()> {
                 for plate in &packed.result.plates {
                     let path = set_output_dir.join(format!("plate_{:03}.3mf", plate.index));
                     if replacement.overwrite {
-                        remove_for_overwrite(&merged.defaults.output_dir, &path)?;
+                        remove_for_overwrite(&merged.defaults.output_dir, &path)
+                            .map_err(errors::output)?;
                     }
-                    render_progress(CliProgressEvent::OutputWriteStarted { path: &path })?;
+                    render_progress(CliProgressEvent::OutputWriteStarted { path: &path })
+                        .map_err(anyhow::Error::from)
+                        .map_err(errors::environment)?;
                     plater_core::write_single_plate_3mf(&path, &packed.result.parts, plate)
-                        .with_context(|| format!("failed to write {}", path))?;
+                        .with_context(|| format!("failed to write {}", path))
+                        .map_err(errors::output)?;
                 }
             }
             OutputFormat::PrusaSlicerMulti => {
                 if replacement.overwrite {
-                    remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)?;
+                    remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)
+                        .map_err(errors::output)?;
                 }
                 render_progress(CliProgressEvent::OutputWriteStarted {
                     path: &single_file_output_path,
-                })?;
+                })
+                .map_err(anyhow::Error::from)
+                .map_err(errors::environment)?;
                 plater_core::write_prusa_multibed_3mf(
                     &single_file_output_path,
                     &packed.result.parts,
                     &packed.result.plates,
                     packed.printer_bed,
                 )
-                .with_context(|| format!("failed to write {}", single_file_output_path))?;
+                .with_context(|| format!("failed to write {}", single_file_output_path))
+                .map_err(errors::output)?;
             }
             OutputFormat::OrcaSlicerMulti => {
                 if replacement.overwrite {
-                    remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)?;
+                    remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)
+                        .map_err(errors::output)?;
                 }
                 render_progress(CliProgressEvent::OutputWriteStarted {
                     path: &single_file_output_path,
-                })?;
+                })
+                .map_err(anyhow::Error::from)
+                .map_err(errors::environment)?;
                 plater_core::write_orca_multibed_3mf(
                     &single_file_output_path,
                     &packed.result.parts,
                     &packed.result.plates,
                     packed.printer_bed,
                 )
-                .with_context(|| format!("failed to write {}", single_file_output_path))?;
+                .with_context(|| format!("failed to write {}", single_file_output_path))
+                .map_err(errors::output)?;
             }
         }
 
@@ -210,12 +235,15 @@ pub fn run(args: Args) -> Result<()> {
             set_name: &packed.set.name,
             plate_count: packed.result.plates.len(),
             elapsed_seconds: packed.elapsed_seconds,
-        })?;
+        })
+        .map_err(anyhow::Error::from)
+        .map_err(errors::environment)?;
     }
 
     if let Some(report_request) = &report_request {
         if args.overwrite {
-            remove_for_overwrite(&merged.defaults.output_dir, &report_request.path)?;
+            remove_for_overwrite(&merged.defaults.output_dir, &report_request.path)
+                .map_err(errors::output)?;
         }
 
         let report_sets = packed_sets
@@ -246,7 +274,8 @@ pub fn run(args: Args) -> Result<()> {
                     ),
                 })
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()
+            .map_err(errors::usage)?;
 
         let context = PlacementReportContext {
             tool_version: env!("CARGO_PKG_VERSION"),
@@ -262,12 +291,15 @@ pub fn run(args: Args) -> Result<()> {
             sets: report_sets,
         };
 
-        write_placement_report(&report_request.path, report_request.format, &context)?;
+        write_placement_report(&report_request.path, report_request.format, &context)
+            .map_err(errors::output)?;
     }
 
     render_progress(CliProgressEvent::CommandCompleted {
         elapsed_seconds: command_started.elapsed().as_secs_f64(),
-    })?;
+    })
+    .map_err(anyhow::Error::from)
+    .map_err(errors::environment)?;
 
     Ok(())
 }
