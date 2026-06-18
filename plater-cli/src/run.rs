@@ -20,8 +20,8 @@ use crate::config::{
 use crate::discover::{discover_manifest, discover_set};
 use crate::errors::{self, CliResult};
 use crate::global_config::{GlobalConfigRequest, load_global_config, system_config_search_dirs};
+use crate::output::control::{OutputReplacement, OutputSet, clean_outputs, remove_for_overwrite};
 use crate::output::paths;
-use crate::output_control::{OutputReplacement, OutputSet, clean_outputs, remove_for_overwrite};
 use crate::placement_report::{
     PlacementReportContext, PlacementReportFailedSet, PlacementReportSet,
     PlacementReportSuccessSet, SourceKind, preflight_report_output, resolve_report_request,
