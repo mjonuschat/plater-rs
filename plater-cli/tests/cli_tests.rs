@@ -226,6 +226,23 @@ fn threads_zero_is_rejected() {
 }
 
 #[test]
+fn concurrency_zero_is_rejected() {
+    let temp = tempdir().unwrap();
+    let config = temp.path().join("prints.toml");
+    fs::write(&config, "").unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--concurrency")
+        .arg("0")
+        .arg("--dry-run")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid value"));
+}
+
+#[test]
 fn placement_report_format_requires_placement_report() {
     let temp = tempdir().unwrap();
     let config = temp.path().join("prints.toml");
@@ -789,7 +806,7 @@ fn clean_output_does_not_remove_placement_report() {
 }
 
 #[test]
-fn threads_two_writes_outputs_and_report_in_config_order() {
+fn concurrency_two_writes_outputs_and_report_in_config_order() {
     let temp = tempdir().unwrap();
     let input_a = temp.path().join("input_a");
     let input_b = temp.path().join("input_b");
@@ -828,7 +845,7 @@ fn threads_two_writes_outputs_and_report_in_config_order() {
         .arg(&config)
         .arg("--output-dir")
         .arg(&output)
-        .arg("--threads")
+        .arg("--concurrency")
         .arg("2")
         .arg("--placement-report")
         .assert()
@@ -888,7 +905,7 @@ fn parallel_pack_failure_reports_lowest_config_index_and_writes_nothing() {
         .arg(&config)
         .arg("--output-dir")
         .arg(&output)
-        .arg("--threads")
+        .arg("--concurrency")
         .arg("2")
         .arg("--placement-report")
         .assert()

@@ -17,7 +17,8 @@ The current release scope is intentionally small:
 - optionally write one compatibility 3MF file per packed plate
 - optionally replace expected outputs with `--overwrite` or selected plater-rs
   outputs with `--clean-output`
-- pack independent sets concurrently with `--threads`
+- bound total packing worker threads with `--threads`
+- pack independent sets concurrently with `--concurrency`
 - optionally write JSON or CSV placement reports for successful full runs
 - print the compiled version with `plater-rs --version`
 
@@ -133,6 +134,7 @@ plater-rs prints.toml --slicer prusaslicer --layout multi
 plater-rs prints.toml --overwrite
 plater-rs prints.toml --set brackets --clean-output
 plater-rs prints.toml --threads 4
+plater-rs prints.toml --concurrency 2
 plater-rs prints.toml --placement-report
 plater-rs prints.toml --placement-report=placements.csv --placement-report-format csv
 plater-rs --version
@@ -174,9 +176,11 @@ Output replacement:
 
 Execution and reports:
 
-- `--threads N` controls how many independent sets may be packed concurrently.
-  The default is `2`; `--threads 1` keeps set packing sequential.
-- Parallelism is across sets only. Each set's placement remains deterministic.
+- `--threads N` controls the total Rayon packing worker pool. Omit the flag to
+  let Rayon choose the worker count. `--threads 1` forces one packing worker.
+- `--concurrency N` controls how many independent sets may be packed at once.
+  The default is `2`; `--concurrency 1` keeps set packing sequential.
+- Parallel placement remains deterministic across worker counts.
 - `--placement-report` writes `report.json` or `report.csv` under `output_dir`.
 - `--placement-report=<filename>` writes that plain filename under `output_dir`.
   Paths are rejected.

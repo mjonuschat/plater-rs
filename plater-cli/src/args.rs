@@ -42,9 +42,13 @@ pub struct Args {
     #[arg(long)]
     pub clean_output: bool,
 
+    /// Total packing worker threads. Omit to let Rayon choose.
+    #[arg(long, value_parser = parse_thread_count)]
+    pub threads: Option<usize>,
+
     /// Number of independent sets to pack concurrently.
-    #[arg(long, default_value_t = 2, value_parser = parse_thread_count)]
-    pub threads: usize,
+    #[arg(long, default_value_t = 2, value_parser = parse_concurrency)]
+    pub concurrency: usize,
 
     /// Write a placement report under the output directory, optionally with this filename.
     #[arg(long, value_name = "FILENAME", num_args = 0..=1, require_equals = true)]
@@ -64,11 +68,53 @@ pub struct Args {
 }
 
 fn parse_thread_count(input: &str) -> Result<usize, String> {
-    let threads = input
+    parse_positive_count("thread count", input)
+}
+
+fn parse_concurrency(input: &str) -> Result<usize, String> {
+    parse_positive_count("concurrency", input)
+}
+
+fn parse_positive_count(name: &str, input: &str) -> Result<usize, String> {
+    let count = input
         .parse::<usize>()
-        .map_err(|error| format!("thread count must be a positive integer: {error}"))?;
-    if threads == 0 {
-        return Err("thread count must be at least 1".to_owned());
+        .map_err(|error| format!("{name} must be a positive integer: {error}"))?;
+    if count == 0 {
+        return Err(format!("{name} must be at least 1"));
     }
-    Ok(threads)
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn threads_default_to_auto_and_concurrency_defaults_to_two() {
+        let args = Args::try_parse_from(["plater-rs", "prints.toml"]).unwrap();
+
+        assert_eq!(args.threads, None);
+        assert_eq!(args.concurrency, 2);
+    }
+
+    #[test]
+    fn threads_accept_only_positive_counts() {
+        let counted = Args::try_parse_from(["plater-rs", "prints.toml", "--threads", "4"]).unwrap();
+        let auto =
+            Args::try_parse_from(["plater-rs", "prints.toml", "--threads", "auto"]).unwrap_err();
+
+        assert_eq!(counted.threads, Some(4));
+        assert!(auto.to_string().contains("invalid value"));
+    }
+
+    #[test]
+    fn concurrency_is_a_separate_positive_count() {
+        let args =
+            Args::try_parse_from(["plater-rs", "prints.toml", "--concurrency", "3"]).unwrap();
+        let error =
+            Args::try_parse_from(["plater-rs", "prints.toml", "--concurrency", "0"]).unwrap_err();
+
+        assert_eq!(args.concurrency, 3);
+        assert!(error.to_string().contains("invalid value"));
+    }
 }

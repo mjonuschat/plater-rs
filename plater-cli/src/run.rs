@@ -2,7 +2,6 @@ use std::{
     collections::VecDeque,
     fs,
     sync::{Arc, Mutex},
-    thread,
     time::Instant,
 };
 
@@ -11,6 +10,7 @@ use camino::Utf8PathBuf;
 use chrono::Local;
 use clap::Parser;
 use plater_core::{BedSize, PackProgress, PackResult, PrinterProfile, ResolvedPart};
+use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::args::Args;
 use crate::config::{
@@ -120,7 +120,10 @@ pub fn run(args: Args) -> Result<()> {
         return Ok(());
     }
 
-    let packed_sets = pack_discovered_sets(discovered, &merged, args.threads)?;
+    let packing_pool = build_packing_pool(args.threads)?;
+    let thread_count = packing_pool.current_num_threads();
+    let packed_sets =
+        packing_pool.install(|| pack_discovered_sets(discovered, &merged, args.concurrency))?;
 
     let replacement = OutputReplacement {
         overwrite: args.overwrite,
@@ -247,7 +250,7 @@ pub fn run(args: Args) -> Result<()> {
         let context = PlacementReportContext {
             tool_version: env!("CARGO_PKG_VERSION"),
             generated_at: Local::now().to_rfc3339(),
-            thread_count: args.threads,
+            thread_count,
             slicer: merged.defaults.slicer,
             layout: merged.defaults.layout,
             output_dir: &merged.defaults.output_dir,
@@ -271,34 +274,44 @@ pub fn run(args: Args) -> Result<()> {
 fn pack_discovered_sets(
     discovered: Vec<DiscoveredSet>,
     merged: &crate::config::ResolvedConfig,
-    threads: usize,
+    concurrency: usize,
 ) -> Result<Vec<PackedSet>> {
-    if threads == 1 || discovered.len() <= 1 {
+    if concurrency == 1 || discovered.len() <= 1 {
         return discovered
             .into_iter()
             .map(|set| pack_one_set(merged, set))
             .collect();
     }
 
-    pack_discovered_sets_parallel(discovered, merged, threads)
+    pack_discovered_sets_parallel(discovered, merged, concurrency)
+}
+
+fn build_packing_pool(threads: Option<usize>) -> Result<ThreadPool> {
+    let mut builder = ThreadPoolBuilder::new();
+    if let Some(count) = threads {
+        builder = builder.num_threads(count);
+    }
+    builder
+        .build()
+        .context("could not initialize packing worker pool")
 }
 
 fn pack_discovered_sets_parallel(
     discovered: Vec<DiscoveredSet>,
     merged: &crate::config::ResolvedConfig,
-    threads: usize,
+    concurrency: usize,
 ) -> Result<Vec<PackedSet>> {
-    let worker_count = threads.min(discovered.len());
+    let worker_count = concurrency.min(discovered.len());
     let queue = Arc::new(Mutex::new(
         discovered.into_iter().collect::<VecDeque<DiscoveredSet>>(),
     ));
     let results = Arc::new(Mutex::new(Vec::new()));
 
-    thread::scope(|scope| {
+    rayon::scope(|scope| {
         for _ in 0..worker_count {
             let queue = Arc::clone(&queue);
             let results = Arc::clone(&results);
-            scope.spawn(move || {
+            scope.spawn(move |_| {
                 loop {
                     let next = queue.lock().unwrap().pop_front();
                     let Some(discovered_set) = next else {

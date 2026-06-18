@@ -742,6 +742,7 @@ dependencies = [
  "directories",
  "plater-core",
  "predicates",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",
@@ -756,6 +757,7 @@ version = "0.7.0"
 dependencies = [
  "camino",
  "geo",
+ "rayon",
  "stl_io",
  "tempfile",
  "thiserror 1.0.69",

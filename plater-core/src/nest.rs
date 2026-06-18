@@ -4,6 +4,7 @@ use geo::{
     BoundingRect, Contains, Coord, Distance, Euclidean, Intersects, LineString, MultiPolygon,
     Point, Polygon, Rect,
 };
+use rayon::prelude::*;
 
 use crate::footprint::{
     CANDIDATE_QUANTIZATION_STEP, GEOMETRY_CLEARANCE_EPSILON, open_ring_coords, quantize,
@@ -40,6 +41,13 @@ struct Candidate {
     x: f64,
     y: f64,
     angle_degrees: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CandidateChoice {
+    placement: Placement,
+    bounds: Rect<f64>,
+    candidate_index: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -595,60 +603,124 @@ fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Placement> {
             angle_degrees,
         );
 
-        for candidate in candidates {
-            let placement = Placement {
-                part_index,
-                x: candidate.x,
-                y: candidate.y,
-                rotation_degrees: candidate.angle_degrees,
-            };
-            let bounds = candidate_profile.bounds_at(placement.x, placement.y);
-            if !placement_can_improve_best(bounds, placement, best) {
-                continue;
-            }
+        let angle_best = candidates
+            .par_iter()
+            .enumerate()
+            .filter_map(|(candidate_index, candidate)| {
+                candidate_choice_if_feasible(CandidateEvaluation {
+                    candidate: *candidate,
+                    candidate_index,
+                    part_index,
+                    candidate_profile: &candidate_profile,
+                    bed,
+                    spacing,
+                    candidate_tolerance,
+                    indexed_placed,
+                    candidate_shape,
+                    occupancy_grid,
+                    best,
+                })
+            })
+            .reduce_with(better_candidate_choice);
 
-            let feasible = match bounds_prefilter(
-                bed,
-                spacing,
-                candidate_tolerance,
-                indexed_placed,
-                bounds,
-                candidate_profile.aabb_is_exact,
-            ) {
-                BoundsPrefilter::Reject => false,
-                BoundsPrefilter::Clear => true,
-                BoundsPrefilter::NeedsExact => {
-                    if let (Some(grid), Some(stamp)) =
-                        (occupancy_grid, candidate_profile.stamp.as_ref())
-                        && grid.fast_reject(stamp, placement.x, placement.y)
-                    {
-                        continue;
-                    }
-
-                    let transformed = transform(candidate_shape, placement);
-                    exact_feasible_transformed(
-                        bed,
-                        spacing,
-                        candidate_tolerance,
-                        indexed_placed,
-                        &transformed,
-                    )
-                }
-            };
-            if !feasible {
-                continue;
-            }
-
-            if best.as_ref().is_none_or(|(current, current_bounds)| {
-                compare_placement_key(bounds, placement, *current_bounds, *current)
+        if let Some(choice) = angle_best
+            && best.as_ref().is_none_or(|(current, current_bounds)| {
+                compare_placement_key(choice.bounds, choice.placement, *current_bounds, *current)
                     == Ordering::Less
-            }) {
-                best = Some((placement, bounds));
-            }
+            })
+        {
+            best = Some((choice.placement, choice.bounds));
         }
     }
 
     best.map(|(placement, _)| placement)
+}
+
+struct CandidateEvaluation<'a> {
+    candidate: Candidate,
+    candidate_index: usize,
+    part_index: usize,
+    candidate_profile: &'a CandidateProfile,
+    bed: &'a Bed,
+    spacing: f64,
+    candidate_tolerance: f64,
+    indexed_placed: &'a [IndexedPlacedShape],
+    candidate_shape: &'a MultiPolygon<f64>,
+    occupancy_grid: Option<&'a OccupancyGridCache>,
+    best: Option<(Placement, Rect<f64>)>,
+}
+
+fn candidate_choice_if_feasible(input: CandidateEvaluation<'_>) -> Option<CandidateChoice> {
+    let CandidateEvaluation {
+        candidate,
+        candidate_index,
+        part_index,
+        candidate_profile,
+        bed,
+        spacing,
+        candidate_tolerance,
+        indexed_placed,
+        candidate_shape,
+        occupancy_grid,
+        best,
+    } = input;
+    let placement = Placement {
+        part_index,
+        x: candidate.x,
+        y: candidate.y,
+        rotation_degrees: candidate.angle_degrees,
+    };
+    let bounds = candidate_profile.bounds_at(placement.x, placement.y);
+    if !placement_can_improve_best(bounds, placement, best) {
+        return None;
+    }
+
+    let feasible = match bounds_prefilter(
+        bed,
+        spacing,
+        candidate_tolerance,
+        indexed_placed,
+        bounds,
+        candidate_profile.aabb_is_exact,
+    ) {
+        BoundsPrefilter::Reject => false,
+        BoundsPrefilter::Clear => true,
+        BoundsPrefilter::NeedsExact => {
+            if let (Some(grid), Some(stamp)) = (occupancy_grid, candidate_profile.stamp.as_ref())
+                && grid.fast_reject(stamp, placement.x, placement.y)
+            {
+                return None;
+            }
+
+            let transformed = transform(candidate_shape, placement);
+            exact_feasible_transformed(
+                bed,
+                spacing,
+                candidate_tolerance,
+                indexed_placed,
+                &transformed,
+            )
+        }
+    };
+    feasible.then_some(CandidateChoice {
+        placement,
+        bounds,
+        candidate_index,
+    })
+}
+
+fn better_candidate_choice(left: CandidateChoice, right: CandidateChoice) -> CandidateChoice {
+    match compare_placement_key(left.bounds, left.placement, right.bounds, right.placement) {
+        Ordering::Less => left,
+        Ordering::Greater => right,
+        Ordering::Equal => {
+            if left.candidate_index <= right.candidate_index {
+                left
+            } else {
+                right
+            }
+        }
+    }
 }
 
 fn placement_can_improve_best(
@@ -1584,6 +1656,45 @@ mod tests {
     }
 
     #[test]
+    fn candidate_choice_reducer_prefers_lower_key_then_stable_index() {
+        let lower_key = CandidateChoice {
+            placement: Placement {
+                part_index: 0,
+                x: 2.0,
+                y: 1.0,
+                rotation_degrees: 0,
+            },
+            bounds: Rect::new(Coord { x: 2.0, y: 1.0 }, Coord { x: 12.0, y: 11.0 }),
+            candidate_index: 2,
+        };
+        let higher_key = CandidateChoice {
+            placement: Placement {
+                part_index: 0,
+                x: 4.0,
+                y: 4.0,
+                rotation_degrees: 0,
+            },
+            bounds: Rect::new(Coord { x: 4.0, y: 4.0 }, Coord { x: 14.0, y: 14.0 }),
+            candidate_index: 1,
+        };
+        let same_key_later = CandidateChoice {
+            candidate_index: 4,
+            ..lower_key
+        };
+
+        assert_eq!(
+            better_candidate_choice(lower_key, higher_key),
+            lower_key,
+            "placement key wins before generation index"
+        );
+        assert_eq!(
+            better_candidate_choice(same_key_later, lower_key),
+            lower_key,
+            "generation index breaks exact key ties deterministically"
+        );
+    }
+
+    #[test]
     fn area_capacity_gate_rejects_only_provably_full_plate() {
         let parts = vec![
             part_with_area("placed", 60.0),
@@ -1757,6 +1868,14 @@ mod tests {
     }
 
     #[test]
+    fn dense_pack_result_is_identical_across_rayon_worker_counts() {
+        let single_thread = dense_pack_result_with_worker_count(1);
+        let four_threads = dense_pack_result_with_worker_count(4);
+
+        assert_eq!(single_thread, four_threads);
+    }
+
+    #[test]
     fn analytic_candidate_bounds_match_transformed_bounds() {
         let shape = MultiPolygon(vec![rectangle(2.0, 3.0, 10.0, 4.0)]);
         for angle_degrees in [0, 90, 180, 270] {
@@ -1881,6 +2000,36 @@ mod tests {
                 ),
             ),
         ]
+    }
+
+    fn dense_pack_result_with_worker_count(worker_count: usize) -> NestResult {
+        let parts = dense_non_rectangular_parts();
+        let printer = PrinterProfile {
+            name: "dense".to_owned(),
+            bed: crate::BedSize { x: 80.0, y: 70.0 },
+            bed_shape: crate::BedShape::Rectangle,
+            constraints: Default::default(),
+        };
+        let instances = [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2];
+
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(worker_count)
+            .build()
+            .unwrap()
+            .install(|| {
+                nest_parts_with_progress_options(
+                    &printer,
+                    0.5,
+                    PlacementRotationStep::Ninety,
+                    &parts,
+                    &instances,
+                    &|_| {},
+                    NestOptions {
+                        occupancy_grid: true,
+                    },
+                )
+                .unwrap()
+            })
     }
 
     fn polygon_part(name: &str, polygon: Polygon<f64>) -> PackablePart {
