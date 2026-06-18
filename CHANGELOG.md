@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0] - 2026-06-18
+
+### Features
+
+#### Cli
+- Parse printer bed constraints
+- Report bed constraints in placement reports
+
+
+#### Core
+- Add bed constraint model
+- Center packed plates in usable bed area
+- Enforce rectangular keep-out zones
+
+
+
+### Documentation
+
+#### Cli
+- Document bed constraints
+
+
+
 ## [0.5.0] - 2026-06-17
 
 ### Features
@@ -176,6 +199,7 @@ All notable changes to this project will be documented in this file.
 
 
 
+[0.6.0]: https://github.com/mjonuschat/plater-rs/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/mjonuschat/plater-rs/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/mjonuschat/plater-rs/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mjonuschat/plater-rs/compare/v0.2.0...v0.3.0
