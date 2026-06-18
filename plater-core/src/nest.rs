@@ -171,10 +171,21 @@ impl OccupancyGridCache {
     }
 
     fn fast_reject(&self, stamp: &CandidateStamp, x: f64, y: f64) -> bool {
-        stamp.points.iter().any(|point| {
-            let world_x = x + point.x;
-            let world_y = y + point.y;
-            self.is_set_at_world_point(world_x, world_y)
+        let Some(base_col) = self.stamp_base_index(x) else {
+            return false;
+        };
+        let Some(base_row) = self.stamp_base_index(y) else {
+            return false;
+        };
+
+        stamp.cells.iter().any(|cell| {
+            let Some(col) = base_col.checked_add(cell.col) else {
+                return false;
+            };
+            let Some(row) = base_row.checked_add(cell.row) else {
+                return false;
+            };
+            col < self.width && row < self.height && self.is_set(col, row)
         })
     }
 
@@ -224,16 +235,16 @@ impl OccupancyGridCache {
         )
     }
 
-    fn is_set_at_world_point(&self, x: f64, y: f64) -> bool {
-        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
-            return false;
+    fn stamp_base_index(&self, value: f64) -> Option<usize> {
+        if !value.is_finite() {
+            return None;
         }
-        let col = (x / self.cell_size).floor() as usize;
-        let row = (y / self.cell_size).floor() as usize;
-        if col >= self.width || row >= self.height {
-            return false;
+        let base = (value / self.cell_size + 0.5).floor();
+        if base < 0.0 {
+            None
+        } else {
+            Some(base as usize)
         }
-        self.is_set(col, row)
     }
 
     fn set(&mut self, col: usize, row: usize) {
@@ -277,7 +288,13 @@ impl OccupancyGridCache {
 
 #[derive(Debug, Clone)]
 struct CandidateStamp {
-    points: Vec<Coord<f64>>,
+    cells: Vec<StampCell>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StampCell {
+    col: usize,
+    row: usize,
 }
 
 impl CandidateStamp {
@@ -287,7 +304,7 @@ impl CandidateStamp {
         let max_col = (bounds.max().x / cell_size).ceil().max(0.0) as usize;
         let min_row = (bounds.min().y / cell_size).floor().max(0.0) as usize;
         let max_row = (bounds.max().y / cell_size).ceil().max(0.0) as usize;
-        let mut points = Vec::new();
+        let mut cells = Vec::new();
         for row in min_row..max_row {
             for col in min_col..max_col {
                 let point = Point::new(
@@ -295,14 +312,11 @@ impl CandidateStamp {
                     (row as f64 + 0.5) * cell_size,
                 );
                 if shape.contains(&point) {
-                    points.push(Coord {
-                        x: point.x(),
-                        y: point.y(),
-                    });
+                    cells.push(StampCell { col, row });
                 }
             }
         }
-        Some(Self { points })
+        Some(Self { cells })
     }
 }
 
