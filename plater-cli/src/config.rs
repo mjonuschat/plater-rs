@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, anyhow, bail};
 use camino::Utf8PathBuf;
 use clap::ValueEnum;
-use plater_core::ModelTransform;
+use plater_core::{
+    BedConstraints, BedMargins, BedSize, KeepOutZone, ModelTransform, PrinterProfile,
+};
 use serde::Deserialize;
 
 /// Slicer compatibility target selected for output generation.
@@ -140,12 +142,92 @@ pub struct BedConfig {
     pub y: f64,
 }
 
+/// Printer bed margin config, either one value for every side or four sides.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum MarginConfig {
+    /// Apply one margin to all four bed sides.
+    All(f64),
+    /// Apply margins as `[top, right, bottom, left]`.
+    Sides(Vec<f64>),
+}
+
+/// Axis-aligned unavailable bed area parsed from config.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeepOutZoneConfig {
+    /// Minimum X coordinate.
+    pub left: f64,
+    /// Minimum Y coordinate.
+    pub bottom: f64,
+    /// Maximum X coordinate.
+    pub right: f64,
+    /// Maximum Y coordinate.
+    pub top: f64,
+}
+
 /// Printer profile parsed from config.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrinterConfig {
     /// Printable bed dimensions.
     pub bed: BedConfig,
+    /// Optional bed margin, either scalar or `[top, right, bottom, left]`.
+    pub margin: Option<MarginConfig>,
+    /// Rectangular unavailable bed areas in full bed coordinates.
+    #[serde(default)]
+    pub keep_out_zones: Vec<KeepOutZoneConfig>,
+}
+
+impl PrinterConfig {
+    /// Resolves parsed bed constraints into core model types.
+    pub fn constraints(&self) -> Result<BedConstraints> {
+        let margins = match &self.margin {
+            None => BedMargins::default(),
+            Some(MarginConfig::All(value)) => BedMargins::all(*value),
+            Some(MarginConfig::Sides(values)) => {
+                if values.len() != 4 {
+                    bail!("margin must be a number or [top, right, bottom, left]");
+                }
+                BedMargins {
+                    top: values[0],
+                    right: values[1],
+                    bottom: values[2],
+                    left: values[3],
+                }
+            }
+        };
+
+        Ok(BedConstraints {
+            margins,
+            keep_out_zones: self
+                .keep_out_zones
+                .iter()
+                .map(|zone| KeepOutZone {
+                    left: zone.left,
+                    bottom: zone.bottom,
+                    right: zone.right,
+                    top: zone.top,
+                })
+                .collect(),
+        })
+    }
+
+    /// Converts this config printer into a validated core printer profile.
+    pub fn to_profile(&self, name: &str) -> Result<PrinterProfile> {
+        let profile = PrinterProfile {
+            name: name.to_owned(),
+            bed: BedSize {
+                x: self.bed.x,
+                y: self.bed.y,
+            },
+            constraints: self.constraints()?,
+        };
+        profile
+            .validate_constraints()
+            .map_err(|message| anyhow!(message))?;
+        Ok(profile)
+    }
 }
 
 /// Source definition for one configured set.
@@ -319,6 +401,8 @@ pub fn merge_configs(
 fn built_in_default_printer() -> PrinterConfig {
     PrinterConfig {
         bed: BedConfig { x: 300.0, y: 300.0 },
+        margin: None,
+        keep_out_zones: vec![],
     }
 }
 
@@ -447,13 +531,9 @@ fn validate_defaults(defaults: &DefaultsConfig) -> Result<()> {
 fn validate_printers(printers: &BTreeMap<String, PrinterConfig>) -> Result<()> {
     for (name, printer) in printers {
         validate_output_component_name("printer", name)?;
-        if !printer.bed.x.is_finite()
-            || !printer.bed.y.is_finite()
-            || printer.bed.x <= 0.0
-            || printer.bed.y <= 0.0
-        {
-            bail!("printer profile {name} bed dimensions must be finite and greater than zero");
-        }
+        printer
+            .to_profile(name)
+            .with_context(|| format!("invalid printer profile {name}"))?;
     }
 
     Ok(())

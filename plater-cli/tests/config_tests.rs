@@ -4,6 +4,7 @@ use plater_cli::config::{
     merge_configs,
 };
 use plater_cli::global_config::{ConfigSearchDirs, GlobalConfigRequest, load_global_config};
+use plater_core::{BedMargins, KeepOutZone};
 
 #[test]
 fn config_parses_project_sets_and_printers() {
@@ -96,6 +97,17 @@ fn built_in_default_printer_is_available_when_no_printers_are_defined() {
 
     assert_eq!(merged.printers["default"].bed.x, 300.0);
     assert_eq!(merged.printers["default"].bed.y, 300.0);
+    assert_eq!(
+        merged.printers["default"].constraints().unwrap().margins,
+        BedMargins::default()
+    );
+    assert!(
+        merged.printers["default"]
+            .constraints()
+            .unwrap()
+            .keep_out_zones
+            .is_empty()
+    );
     assert_eq!(merged.sets[0].printer, "default");
     assert!(
         merged
@@ -149,6 +161,133 @@ fn project_default_printer_override_warns_only_when_global_default_exists() {
         merged.warnings,
         vec!["local printer overrides global profile: default"]
     );
+}
+
+#[test]
+fn printer_margin_accepts_single_value_and_four_sides() {
+    let project = load_project_config(
+        r#"
+        [printers.lele]
+        bed = { x = 300, y = 300 }
+        margin = 10
+
+        [printers.uku]
+        bed = { x = 150, y = 150 }
+        margin = [8, 10, 12, 14]
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
+
+    assert_eq!(
+        merged.printers["lele"].constraints().unwrap().margins,
+        BedMargins::all(10.0)
+    );
+    assert_eq!(
+        merged.printers["uku"].constraints().unwrap().margins,
+        BedMargins {
+            top: 8.0,
+            right: 10.0,
+            bottom: 12.0,
+            left: 14.0,
+        }
+    );
+}
+
+#[test]
+fn printer_keep_out_zones_parse_in_config_order() {
+    let project = load_project_config(
+        r#"
+        [printers.lele]
+        bed = { x = 300, y = 300 }
+        keep_out_zones = [
+          { left = 10, bottom = 10, right = 30, top = 30 },
+          { left = 40, bottom = 20, right = 50, top = 60 },
+        ]
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
+
+    assert_eq!(
+        merged.printers["lele"]
+            .constraints()
+            .unwrap()
+            .keep_out_zones,
+        vec![
+            KeepOutZone {
+                left: 10.0,
+                bottom: 10.0,
+                right: 30.0,
+                top: 30.0,
+            },
+            KeepOutZone {
+                left: 40.0,
+                bottom: 20.0,
+                right: 50.0,
+                top: 60.0,
+            },
+        ]
+    );
+}
+
+#[test]
+fn invalid_printer_constraints_fail_before_set_resolution() {
+    for (config, expected) in [
+        (
+            r#"
+            [printers.bad]
+            bed = { x = 100, y = 100 }
+            margin = [1, 2, 3]
+            "#,
+            "margin must be a number or [top, right, bottom, left]",
+        ),
+        (
+            r#"
+            [printers.bad]
+            bed = { x = 100, y = 100 }
+            margin = -1
+            "#,
+            "margin top must be finite and non-negative",
+        ),
+        (
+            r#"
+            [printers.bad]
+            bed = { x = 100, y = 100 }
+            margin = [60, 0, 60, 0]
+            "#,
+            "margins leave no usable rectangle",
+        ),
+        (
+            r#"
+            [printers.bad]
+            bed = { x = 100, y = 100 }
+            keep_out_zones = [{ left = 10, bottom = 10, right = 5, top = 30 }]
+            "#,
+            "left < right",
+        ),
+        (
+            r#"
+            [printers.bad]
+            bed = { x = 100, y = 100 }
+            keep_out_zones = [{ left = 90, bottom = 10, right = 110, top = 30 }]
+            "#,
+            "outside the bed",
+        ),
+    ] {
+        let project = load_project_config(config).unwrap();
+        let error = merge_configs(None, project, CliOverrides::default()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("invalid printer profile bad"),
+            "expected printer context, got {error:#}"
+        );
+        assert!(
+            format!("{error:#}").contains(expected),
+            "expected {expected:?}, got {error:#}"
+        );
+    }
 }
 
 #[test]
@@ -470,9 +609,10 @@ fn printer_bed_dimensions_must_be_finite_and_positive() {
         .unwrap();
 
         let error = merge_configs(None, project, CliOverrides::default()).unwrap_err();
+        let error = format!("{error:#}");
 
-        assert!(error.to_string().contains("mk4"));
-        assert!(error.to_string().contains("bed"));
+        assert!(error.contains("invalid printer profile mk4"));
+        assert!(error.contains("bed"));
     }
 }
 
