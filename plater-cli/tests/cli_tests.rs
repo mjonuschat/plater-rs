@@ -1153,6 +1153,186 @@ fn parallel_pack_failure_reports_lowest_config_index_and_writes_nothing() {
 }
 
 #[test]
+fn keep_going_writes_successful_sets_and_reports_failures_in_json() {
+    let temp = tempdir().unwrap();
+    let input_ok = temp.path().join("ok");
+    let input_bad = temp.path().join("bad");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input_ok).unwrap();
+    fs::create_dir_all(&input_bad).unwrap();
+    write_square_stl(&input_ok.join("ok.stl"));
+    write_square_stl(&input_bad.join("too_big.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 30, y = 30 }}
+
+            [printers.tiny]
+            bed = {{ x = 5, y = 5 }}
+
+            [[sets]]
+            name = "ok"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+
+            [[sets]]
+            name = "bad"
+            printer = "tiny"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input_ok.display(),
+            input_bad.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--keep-going")
+        .arg("--placement-report")
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::contains("Wrote 1 plate"))
+        .stderr(predicate::str::contains("Set bad failed"));
+
+    assert!(output.join("mk4/ok.3mf").exists());
+    assert!(!output.join("tiny/bad.3mf").exists());
+
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(output.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["sets"][0]["name"], "ok");
+    assert_eq!(report["sets"][0]["status"], "success");
+    assert_eq!(report["sets"][1]["name"], "bad");
+    assert_eq!(report["sets"][1]["status"], "failed");
+    assert_eq!(report["sets"][1]["error"]["kind"], "packing");
+    assert!(
+        report["sets"][1]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("failed to pack set bad")
+    );
+}
+
+#[test]
+fn keep_going_csv_report_contains_only_successful_instances() {
+    let temp = tempdir().unwrap();
+    let input_ok = temp.path().join("ok");
+    let input_bad = temp.path().join("bad");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input_ok).unwrap();
+    fs::create_dir_all(&input_bad).unwrap();
+    write_square_stl(&input_ok.join("ok.stl"));
+    write_square_stl(&input_bad.join("too_big.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 30, y = 30 }}
+
+            [printers.tiny]
+            bed = {{ x = 5, y = 5 }}
+
+            [[sets]]
+            name = "ok"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+
+            [[sets]]
+            name = "bad"
+            printer = "tiny"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input_ok.display(),
+            input_bad.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--keep-going")
+        .args(["--placement-report", "report.csv"])
+        .assert()
+        .failure()
+        .code(1);
+
+    let mut reader = csv::Reader::from_path(output.join("report.csv")).unwrap();
+    let rows = reader
+        .records()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].iter().any(|field| field == "ok"));
+    assert!(!rows[0].iter().any(|field| field == "bad"));
+}
+
+#[test]
+fn default_failure_stays_atomic_and_writes_nothing() {
+    let temp = tempdir().unwrap();
+    let input_ok = temp.path().join("ok");
+    let input_bad = temp.path().join("bad");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input_ok).unwrap();
+    fs::create_dir_all(&input_bad).unwrap();
+    write_square_stl(&input_ok.join("ok.stl"));
+    write_square_stl(&input_bad.join("too_big.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [printers.mk4]
+            bed = {{ x = 30, y = 30 }}
+
+            [printers.tiny]
+            bed = {{ x = 5, y = 5 }}
+
+            [[sets]]
+            name = "ok"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+
+            [[sets]]
+            name = "bad"
+            printer = "tiny"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            input_ok.display(),
+            input_bad.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--output-dir")
+        .arg(&output)
+        .arg("--placement-report")
+        .assert()
+        .failure()
+        .code(1);
+
+    assert!(!output.join("mk4/ok.3mf").exists());
+    assert!(!output.join("report.json").exists());
+}
+
+#[test]
 fn full_run_reports_multi_island_warning() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");

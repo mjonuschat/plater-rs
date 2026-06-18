@@ -14,16 +14,17 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::args::{Args, Command};
 use crate::config::{
-    CliOverrides, Layout, ResolvedSetConfig, Slicer, SourceConfig, load_project_config,
-    merge_configs, set_model_transform,
+    CliOverrides, DefaultsConfig, Layout, ResolvedSetConfig, Slicer, SourceConfig,
+    load_project_config, merge_configs, set_model_transform,
 };
 use crate::discover::{discover_manifest, discover_set};
 use crate::errors::{self, CliResult};
 use crate::global_config::{GlobalConfigRequest, load_global_config, system_config_search_dirs};
 use crate::output_control::{OutputReplacement, OutputSet, clean_outputs, remove_for_overwrite};
 use crate::placement_report::{
-    PlacementReportContext, PlacementReportSet, SourceKind, preflight_report_output,
-    resolve_report_request, write_placement_report,
+    PlacementReportContext, PlacementReportFailedSet, PlacementReportSet,
+    PlacementReportSuccessSet, SourceKind, preflight_report_output, resolve_report_request,
+    write_placement_report,
 };
 use crate::progress::{CliProgressEvent, render_progress};
 use crate::report::dry_run_report;
@@ -104,23 +105,27 @@ pub fn run(args: Args) -> CliResult<()> {
     } else {
         merged.sets.clone()
     };
+    let selected_set_names = selected_sets
+        .iter()
+        .map(|set| set.name.clone())
+        .collect::<Vec<_>>();
 
     let mut discovered = Vec::new();
+    let mut outcomes = Vec::new();
     for (index, set) in selected_sets.into_iter().enumerate() {
-        let set_transform = set_model_transform(&merged.defaults, &set).map_err(errors::usage)?;
-        let parts = match &set.source {
-            SourceConfig::Directories { directories } => {
-                let directories = resolve_directories(&project_dir, directories);
-                discover_set(&directories, &set.include, &set.exclude, set_transform)
+        let failure_set = set.clone();
+        match discover_one_set(index, &project_dir, &merged.defaults, set) {
+            Ok(discovered_set) => discovered.push(discovered_set),
+            Err(error) if args.keep_going && !args.dry_run => {
+                outcomes.push(SetOutcome::Failed(FailedSet {
+                    index,
+                    set: failure_set,
+                    kind: errors::ExitKind::Usage,
+                    message: format!("{error:#}"),
+                }));
             }
-            SourceConfig::Manifest { path } => {
-                let manifest_path = resolve_path(&project_dir, path);
-                discover_manifest(&manifest_path, set_transform)
-            }
+            Err(error) => return Err(errors::usage(error)),
         }
-        .with_context(|| format!("failed to discover set {}", set.name))
-        .map_err(errors::usage)?;
-        discovered.push(DiscoveredSet { index, set, parts });
     }
 
     if args.dry_run {
@@ -134,6 +139,98 @@ pub fn run(args: Args) -> CliResult<()> {
 
     let packing_pool = build_packing_pool(args.threads).map_err(errors::environment)?;
     let thread_count = packing_pool.current_num_threads();
+
+    if args.keep_going {
+        outcomes.extend(packing_pool.install(|| {
+            pack_discovered_sets_best_effort(discovered, &merged, args.concurrency, args.quiet)
+        }));
+
+        let replacement = OutputReplacement {
+            overwrite: args.overwrite,
+            clean_output: args.clean_output,
+        };
+        let mut written_outcomes = Vec::with_capacity(outcomes.len());
+        for outcome in outcomes {
+            match outcome {
+                SetOutcome::Success(packed) => {
+                    match write_packed_set(
+                        &packed,
+                        &merged,
+                        &project_dir,
+                        output_format,
+                        replacement,
+                        args.quiet,
+                    ) {
+                        Ok(()) => written_outcomes.push(SetOutcome::Success(packed)),
+                        Err(error) => written_outcomes.push(SetOutcome::Failed(FailedSet {
+                            index: packed.index,
+                            set: packed.set.clone(),
+                            kind: errors::ExitKind::Output,
+                            message: format!("{error:#}"),
+                        })),
+                    }
+                }
+                SetOutcome::Failed(failed) => written_outcomes.push(SetOutcome::Failed(failed)),
+            }
+        }
+        written_outcomes.sort_by_key(outcome_index);
+
+        let failures = written_outcomes
+            .iter()
+            .filter_map(|outcome| match outcome {
+                SetOutcome::Failed(failed) => Some(failed),
+                SetOutcome::Success(_) => None,
+            })
+            .collect::<Vec<_>>();
+        for failed in &failures {
+            eprintln!("Set {} failed: {}", failed.set.name, failed.message);
+        }
+
+        if let Some(report_request) = &report_request {
+            if args.overwrite {
+                remove_for_overwrite(&merged.defaults.output_dir, &report_request.path)
+                    .map_err(errors::output)?;
+            }
+
+            let report_sets = written_outcomes
+                .iter()
+                .map(|outcome| placement_report_set_for_outcome(outcome, &merged, output_format))
+                .collect::<Result<Vec<_>>>()
+                .map_err(errors::usage)?;
+
+            let context = PlacementReportContext {
+                tool_version: env!("CARGO_PKG_VERSION"),
+                generated_at: Local::now().to_rfc3339(),
+                thread_count,
+                slicer: merged.defaults.slicer,
+                layout: merged.defaults.layout,
+                output_dir: &merged.defaults.output_dir,
+                selected_sets: selected_set_names,
+                sets: report_sets,
+            };
+
+            write_placement_report(&report_request.path, report_request.format, &context)
+                .map_err(errors::output)?;
+        }
+
+        if !failures.is_empty() {
+            return Err(crate::errors::CliError::new(
+                final_failure_kind(&failures),
+                anyhow::anyhow!("{} set(s) failed", failures.len()),
+            ));
+        }
+
+        emit_progress(
+            args.quiet,
+            CliProgressEvent::CommandCompleted {
+                elapsed_seconds: command_started.elapsed().as_secs_f64(),
+            },
+        )
+        .map_err(errors::environment)?;
+
+        return Ok(());
+    }
+
     let packed_sets = packing_pool
         .install(|| pack_discovered_sets(discovered, &merged, args.concurrency, args.quiet))
         .map_err(errors::packing)?;
@@ -143,109 +240,16 @@ pub fn run(args: Args) -> CliResult<()> {
         clean_output: args.clean_output,
     };
 
-    if replacement.clean_output {
-        let output_sets = packed_sets
-            .iter()
-            .map(|packed| OutputSet {
-                printer: packed.set.printer.clone(),
-                set: packed.set.name.clone(),
-            })
-            .collect::<Vec<_>>();
-        clean_outputs(&merged.defaults.output_dir, &project_dir, &output_sets)
-            .map_err(errors::output)?;
-    }
-
     for packed in &packed_sets {
-        let set_output_dir = merged
-            .defaults
-            .output_dir
-            .join(&packed.set.printer)
-            .join(&packed.set.name);
-        let single_file_output_path = merged
-            .defaults
-            .output_dir
-            .join(&packed.set.printer)
-            .join(format!("{}.3mf", packed.set.name));
-
-        match output_format {
-            OutputFormat::PerPlate => {
-                for plate in &packed.result.plates {
-                    let path = set_output_dir.join(format!("plate_{:03}.3mf", plate.index));
-                    if replacement.overwrite {
-                        remove_for_overwrite(&merged.defaults.output_dir, &path)
-                            .map_err(errors::output)?;
-                    }
-                    emit_progress(
-                        args.quiet,
-                        CliProgressEvent::OutputWriteStarted { path: &path },
-                    )
-                    .map_err(errors::environment)?;
-                    plater_core::write_single_plate_3mf(&path, &packed.result.parts, plate)
-                        .with_context(|| format!("failed to write {}", path))
-                        .map_err(errors::output)?;
-                }
-            }
-            OutputFormat::PrusaSlicerMulti => {
-                if replacement.overwrite {
-                    remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)
-                        .map_err(errors::output)?;
-                }
-                emit_progress(
-                    args.quiet,
-                    CliProgressEvent::OutputWriteStarted {
-                        path: &single_file_output_path,
-                    },
-                )
-                .map_err(errors::environment)?;
-                plater_core::write_prusa_multibed_3mf(
-                    &single_file_output_path,
-                    &packed.result.parts,
-                    &packed.result.plates,
-                    packed.printer_bed,
-                )
-                .with_context(|| format!("failed to write {}", single_file_output_path))
-                .map_err(errors::output)?;
-            }
-            OutputFormat::OrcaSlicerMulti => {
-                if replacement.overwrite {
-                    remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)
-                        .map_err(errors::output)?;
-                }
-                emit_progress(
-                    args.quiet,
-                    CliProgressEvent::OutputWriteStarted {
-                        path: &single_file_output_path,
-                    },
-                )
-                .map_err(errors::environment)?;
-                plater_core::write_orca_multibed_3mf(
-                    &single_file_output_path,
-                    &packed.result.parts,
-                    &packed.result.plates,
-                    packed.printer_bed,
-                )
-                .with_context(|| format!("failed to write {}", single_file_output_path))
-                .map_err(errors::output)?;
-            }
-        }
-
-        print!(
-            "{}",
-            crate::report::pack_report(
-                &packed.set.name,
-                packed.result.plates.len(),
-                &packed.result.warnings,
-            )
-        );
-        emit_progress(
+        write_packed_set(
+            packed,
+            &merged,
+            &project_dir,
+            output_format,
+            replacement,
             args.quiet,
-            CliProgressEvent::SetCompleted {
-                set_name: &packed.set.name,
-                plate_count: packed.result.plates.len(),
-                elapsed_seconds: packed.elapsed_seconds,
-            },
         )
-        .map_err(errors::environment)?;
+        .map_err(errors::output)?;
     }
 
     if let Some(report_request) = &report_request {
@@ -262,7 +266,7 @@ pub fn run(args: Args) -> CliResult<()> {
                     .usable_rect()
                     .map_err(anyhow::Error::msg)
                     .with_context(|| format!("invalid printer profile {}", packed.set.printer))?;
-                Ok(PlacementReportSet {
+                Ok(PlacementReportSet::Success(PlacementReportSuccessSet {
                     index: packed.index,
                     name: &packed.set.name,
                     printer: &packed.set.printer,
@@ -280,7 +284,7 @@ pub fn run(args: Args) -> CliResult<()> {
                         output_format,
                         packed,
                     ),
-                })
+                }))
             })
             .collect::<Result<Vec<_>>>()
             .map_err(errors::usage)?;
@@ -292,10 +296,7 @@ pub fn run(args: Args) -> CliResult<()> {
             slicer: merged.defaults.slicer,
             layout: merged.defaults.layout,
             output_dir: &merged.defaults.output_dir,
-            selected_sets: packed_sets
-                .iter()
-                .map(|packed| packed.set.name.clone())
-                .collect(),
+            selected_sets: selected_set_names,
             sets: report_sets,
         };
 
@@ -350,6 +351,128 @@ fn resolve_project_config_path(path: Option<Utf8PathBuf>) -> Result<Utf8PathBuf>
             bail!("PROJECT_CONFIG was not provided and neither plater.toml nor prints.toml exists")
         }
     }
+}
+
+fn discover_one_set(
+    index: usize,
+    project_dir: &Utf8PathBuf,
+    defaults: &DefaultsConfig,
+    set: ResolvedSetConfig,
+) -> Result<DiscoveredSet> {
+    let set_transform = set_model_transform(defaults, &set)?;
+    let parts = match &set.source {
+        SourceConfig::Directories { directories } => {
+            let directories = resolve_directories(project_dir, directories);
+            discover_set(&directories, &set.include, &set.exclude, set_transform)
+        }
+        SourceConfig::Manifest { path } => {
+            let manifest_path = resolve_path(project_dir, path);
+            discover_manifest(&manifest_path, set_transform)
+        }
+    }
+    .with_context(|| format!("failed to discover set {}", set.name))?;
+
+    Ok(DiscoveredSet { index, set, parts })
+}
+
+fn write_packed_set(
+    packed: &PackedSet,
+    merged: &crate::config::ResolvedConfig,
+    project_dir: &Utf8PathBuf,
+    output_format: OutputFormat,
+    replacement: OutputReplacement,
+    quiet: bool,
+) -> Result<()> {
+    if replacement.clean_output {
+        clean_outputs(
+            &merged.defaults.output_dir,
+            project_dir,
+            &[OutputSet {
+                printer: packed.set.printer.clone(),
+                set: packed.set.name.clone(),
+            }],
+        )?;
+    }
+
+    let set_output_dir = merged
+        .defaults
+        .output_dir
+        .join(&packed.set.printer)
+        .join(&packed.set.name);
+    let single_file_output_path = merged
+        .defaults
+        .output_dir
+        .join(&packed.set.printer)
+        .join(format!("{}.3mf", packed.set.name));
+
+    match output_format {
+        OutputFormat::PerPlate => {
+            for plate in &packed.result.plates {
+                let path = set_output_dir.join(format!("plate_{:03}.3mf", plate.index));
+                if replacement.overwrite {
+                    remove_for_overwrite(&merged.defaults.output_dir, &path)?;
+                }
+                emit_progress(quiet, CliProgressEvent::OutputWriteStarted { path: &path })?;
+                plater_core::write_single_plate_3mf(&path, &packed.result.parts, plate)
+                    .with_context(|| format!("failed to write {}", path))?;
+            }
+        }
+        OutputFormat::PrusaSlicerMulti => {
+            if replacement.overwrite {
+                remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)?;
+            }
+            emit_progress(
+                quiet,
+                CliProgressEvent::OutputWriteStarted {
+                    path: &single_file_output_path,
+                },
+            )?;
+            plater_core::write_prusa_multibed_3mf(
+                &single_file_output_path,
+                &packed.result.parts,
+                &packed.result.plates,
+                packed.printer_bed,
+            )
+            .with_context(|| format!("failed to write {}", single_file_output_path))?;
+        }
+        OutputFormat::OrcaSlicerMulti => {
+            if replacement.overwrite {
+                remove_for_overwrite(&merged.defaults.output_dir, &single_file_output_path)?;
+            }
+            emit_progress(
+                quiet,
+                CliProgressEvent::OutputWriteStarted {
+                    path: &single_file_output_path,
+                },
+            )?;
+            plater_core::write_orca_multibed_3mf(
+                &single_file_output_path,
+                &packed.result.parts,
+                &packed.result.plates,
+                packed.printer_bed,
+            )
+            .with_context(|| format!("failed to write {}", single_file_output_path))?;
+        }
+    }
+
+    print!(
+        "{}",
+        crate::report::pack_report(
+            &packed.set.name,
+            packed.result.plates.len(),
+            &packed.result.warnings,
+        )
+    );
+    emit_progress(
+        quiet,
+        CliProgressEvent::SetCompleted {
+            set_name: &packed.set.name,
+            plate_count: packed.result.plates.len(),
+            elapsed_seconds: packed.elapsed_seconds,
+        },
+    )?;
+
+    Ok(())
 }
 
 fn pack_discovered_sets(
@@ -413,6 +536,79 @@ fn pack_discovered_sets_parallel(
         .into_inner()
         .expect("worker result mutex should not be poisoned");
     order_parallel_results(results)
+}
+
+fn pack_discovered_sets_best_effort(
+    discovered: Vec<DiscoveredSet>,
+    merged: &crate::config::ResolvedConfig,
+    concurrency: usize,
+    quiet: bool,
+) -> Vec<SetOutcome> {
+    if concurrency == 1 || discovered.len() <= 1 {
+        let mut outcomes = discovered
+            .into_iter()
+            .map(|set| pack_discovered_set_best_effort(merged, set, quiet))
+            .collect::<Vec<_>>();
+        outcomes.sort_by_key(outcome_index);
+        return outcomes;
+    }
+
+    pack_discovered_sets_best_effort_parallel(discovered, merged, concurrency, quiet)
+}
+
+fn pack_discovered_sets_best_effort_parallel(
+    discovered: Vec<DiscoveredSet>,
+    merged: &crate::config::ResolvedConfig,
+    concurrency: usize,
+    quiet: bool,
+) -> Vec<SetOutcome> {
+    let worker_count = concurrency.min(discovered.len());
+    let queue = Arc::new(Mutex::new(
+        discovered.into_iter().collect::<VecDeque<DiscoveredSet>>(),
+    ));
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+
+    rayon::scope(|scope| {
+        for _ in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let outcomes = Arc::clone(&outcomes);
+            scope.spawn(move |_| {
+                loop {
+                    let next = queue.lock().unwrap().pop_front();
+                    let Some(discovered_set) = next else {
+                        break;
+                    };
+                    let outcome = pack_discovered_set_best_effort(merged, discovered_set, quiet);
+                    outcomes.lock().unwrap().push(outcome);
+                }
+            });
+        }
+    });
+
+    let mut outcomes = Arc::try_unwrap(outcomes)
+        .expect("all worker outcome handles should be dropped")
+        .into_inner()
+        .expect("worker outcome mutex should not be poisoned");
+    outcomes.sort_by_key(outcome_index);
+    outcomes
+}
+
+fn pack_discovered_set_best_effort(
+    merged: &crate::config::ResolvedConfig,
+    discovered_set: DiscoveredSet,
+    quiet: bool,
+) -> SetOutcome {
+    let index = discovered_set.index;
+    let set = discovered_set.set.clone();
+    match pack_one_set(merged, discovered_set, quiet) {
+        Ok(packed) => SetOutcome::Success(packed),
+        Err(error) => SetOutcome::Failed(FailedSet {
+            index,
+            set,
+            kind: errors::ExitKind::Packing,
+            message: format!("{error:#}"),
+        }),
+    }
 }
 
 fn pack_one_set(
@@ -511,6 +707,82 @@ fn order_parallel_results<T>(mut results: Vec<(usize, Result<T>)>) -> Result<Vec
     Ok(ordered)
 }
 
+fn outcome_index(outcome: &SetOutcome) -> usize {
+    match outcome {
+        SetOutcome::Success(packed) => packed.index,
+        SetOutcome::Failed(failed) => failed.index,
+    }
+}
+
+fn final_failure_kind(failures: &[&FailedSet]) -> errors::ExitKind {
+    if failures
+        .iter()
+        .any(|failure| failure.kind == errors::ExitKind::Output)
+    {
+        errors::ExitKind::Output
+    } else if failures
+        .iter()
+        .any(|failure| failure.kind == errors::ExitKind::Usage)
+    {
+        errors::ExitKind::Usage
+    } else if failures
+        .iter()
+        .any(|failure| failure.kind == errors::ExitKind::Packing)
+    {
+        errors::ExitKind::Packing
+    } else {
+        errors::ExitKind::Environment
+    }
+}
+
+fn placement_report_set_for_outcome<'a>(
+    outcome: &'a SetOutcome,
+    merged: &crate::config::ResolvedConfig,
+    output_format: OutputFormat,
+) -> Result<PlacementReportSet<'a>> {
+    match outcome {
+        SetOutcome::Success(packed) => Ok(PlacementReportSet::Success(
+            placement_report_success_set(packed, merged, output_format)?,
+        )),
+        SetOutcome::Failed(failed) => Ok(PlacementReportSet::Failed(PlacementReportFailedSet {
+            index: failed.index,
+            name: failed.set.name.clone(),
+            printer: failed.set.printer.clone(),
+            source_kind: source_kind(&failed.set.source),
+            error_kind: failed.kind.as_str().to_owned(),
+            error_message: failed.message.clone(),
+        })),
+    }
+}
+
+fn placement_report_success_set<'a>(
+    packed: &'a PackedSet,
+    merged: &crate::config::ResolvedConfig,
+    output_format: OutputFormat,
+) -> Result<PlacementReportSuccessSet<'a>> {
+    let usable_rect = packed
+        .printer
+        .usable_rect()
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("invalid printer profile {}", packed.set.printer))?;
+
+    Ok(PlacementReportSuccessSet {
+        index: packed.index,
+        name: &packed.set.name,
+        printer: &packed.set.printer,
+        bed: packed.printer_bed,
+        usable_rect,
+        keep_out_zones: packed.printer.constraints.keep_out_zones.clone(),
+        spacing: merged.defaults.spacing,
+        source_kind: source_kind(&packed.set.source),
+        elapsed_seconds: packed.elapsed_seconds,
+        warnings: packed.result.warnings.clone(),
+        parts: &packed.result.parts,
+        plates: &packed.result.plates,
+        plate_output_paths: plate_output_paths(&merged.defaults.output_dir, output_format, packed),
+    })
+}
+
 #[derive(Debug)]
 struct DiscoveredSet {
     index: usize,
@@ -526,6 +798,20 @@ struct PackedSet {
     printer_bed: BedSize,
     result: PackResult,
     elapsed_seconds: f64,
+}
+
+#[derive(Debug)]
+enum SetOutcome {
+    Success(PackedSet),
+    Failed(FailedSet),
+}
+
+#[derive(Debug)]
+struct FailedSet {
+    index: usize,
+    set: ResolvedSetConfig,
+    kind: errors::ExitKind,
+    message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

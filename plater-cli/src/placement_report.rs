@@ -112,9 +112,18 @@ pub struct PlacementReportContext<'a> {
     pub sets: Vec<PlacementReportSet<'a>>,
 }
 
-/// One packed set included in a placement report.
+/// One set included in a placement report.
 #[derive(Debug)]
-pub struct PlacementReportSet<'a> {
+pub enum PlacementReportSet<'a> {
+    /// Successfully packed set with placement details.
+    Success(PlacementReportSuccessSet<'a>),
+    /// Failed set included in JSON reports.
+    Failed(PlacementReportFailedSet),
+}
+
+/// One successfully packed set included in a placement report.
+#[derive(Debug)]
+pub struct PlacementReportSuccessSet<'a> {
     /// Zero-based config-order index.
     pub index: usize,
     /// Set name.
@@ -141,6 +150,23 @@ pub struct PlacementReportSet<'a> {
     pub plates: &'a [Plate],
     /// Output path per plate in `plates` order.
     pub plate_output_paths: Vec<Utf8PathBuf>,
+}
+
+/// One failed set included in JSON placement reports.
+#[derive(Debug, Clone)]
+pub struct PlacementReportFailedSet {
+    /// Zero-based config-order index.
+    pub index: usize,
+    /// Set name.
+    pub name: String,
+    /// Printer name.
+    pub printer: String,
+    /// Source kind.
+    pub source_kind: SourceKind,
+    /// Exit-code category.
+    pub error_kind: String,
+    /// Rendered error chain.
+    pub error_message: String,
 }
 
 /// Writes a placement report in the requested format.
@@ -226,6 +252,9 @@ fn write_csv_report(path: &Utf8Path, context: &PlacementReportContext<'_>) -> Re
         .with_context(|| format!("failed to create placement report: {path}"))?;
 
     for set in &context.sets {
+        let PlacementReportSet::Success(set) = set else {
+            continue;
+        };
         let warnings = rendered_warnings(&set.warnings).join("; ");
         let keep_out_zones = format_keep_out_zones(&set.keep_out_zones);
         for plate_rows in instance_rows(set) {
@@ -288,10 +317,18 @@ struct JsonRun<'a> {
 }
 
 #[derive(Serialize)]
-struct JsonSet {
+#[serde(untagged)]
+enum JsonSet {
+    Success(JsonSuccessSet),
+    Failed(JsonFailedSet),
+}
+
+#[derive(Serialize)]
+struct JsonSuccessSet {
     index: usize,
     name: String,
     printer: String,
+    status: &'static str,
     bed: JsonBed,
     usable_rect: JsonUsableRect,
     keep_out_zones: Vec<JsonKeepOutZone>,
@@ -300,6 +337,22 @@ struct JsonSet {
     elapsed_seconds: f64,
     warnings: Vec<String>,
     plates: Vec<JsonPlate>,
+}
+
+#[derive(Serialize)]
+struct JsonFailedSet {
+    index: usize,
+    name: String,
+    printer: String,
+    source_kind: &'static str,
+    status: &'static str,
+    error: JsonSetError,
+}
+
+#[derive(Serialize)]
+struct JsonSetError {
+    kind: String,
+    message: String,
 }
 
 #[derive(Serialize)]
@@ -395,59 +448,73 @@ struct InstanceRow {
 }
 
 fn json_set(set: &PlacementReportSet<'_>) -> JsonSet {
-    JsonSet {
-        index: set.index,
-        name: set.name.to_owned(),
-        printer: set.printer.to_owned(),
-        bed: JsonBed {
-            x_mm: set.bed.x,
-            y_mm: set.bed.y,
-        },
-        usable_rect: JsonUsableRect {
-            left_mm: set.usable_rect.left,
-            bottom_mm: set.usable_rect.bottom,
-            right_mm: set.usable_rect.right,
-            top_mm: set.usable_rect.top,
-        },
-        keep_out_zones: set
-            .keep_out_zones
-            .iter()
-            .map(|zone| JsonKeepOutZone {
-                left_mm: zone.left,
-                bottom_mm: zone.bottom,
-                right_mm: zone.right,
-                top_mm: zone.top,
-            })
-            .collect(),
-        spacing: set.spacing,
-        source_kind: set.source_kind.as_str(),
-        elapsed_seconds: set.elapsed_seconds,
-        warnings: rendered_warnings(&set.warnings),
-        plates: instance_rows(set)
-            .into_iter()
-            .map(|plate| JsonPlate {
-                index: plate.plate_index,
-                output_path: plate.output_path.to_string(),
-                instance_count: plate.plate_instance_count,
-                instances: plate
-                    .instances
-                    .into_iter()
-                    .map(|instance| JsonInstance {
-                        display_name: instance.display_name,
-                        source_path: instance.source_path,
-                        instance_number: instance.instance_number,
-                        quantity_index: instance.quantity_index,
-                        x_mm: instance.x_mm,
-                        y_mm: instance.y_mm,
-                        rotation_degrees: instance.rotation_degrees,
-                    })
-                    .collect(),
-            })
-            .collect(),
+    match set {
+        PlacementReportSet::Success(set) => JsonSet::Success(JsonSuccessSet {
+            index: set.index,
+            name: set.name.to_owned(),
+            printer: set.printer.to_owned(),
+            status: "success",
+            bed: JsonBed {
+                x_mm: set.bed.x,
+                y_mm: set.bed.y,
+            },
+            usable_rect: JsonUsableRect {
+                left_mm: set.usable_rect.left,
+                bottom_mm: set.usable_rect.bottom,
+                right_mm: set.usable_rect.right,
+                top_mm: set.usable_rect.top,
+            },
+            keep_out_zones: set
+                .keep_out_zones
+                .iter()
+                .map(|zone| JsonKeepOutZone {
+                    left_mm: zone.left,
+                    bottom_mm: zone.bottom,
+                    right_mm: zone.right,
+                    top_mm: zone.top,
+                })
+                .collect(),
+            spacing: set.spacing,
+            source_kind: set.source_kind.as_str(),
+            elapsed_seconds: set.elapsed_seconds,
+            warnings: rendered_warnings(&set.warnings),
+            plates: instance_rows(set)
+                .into_iter()
+                .map(|plate| JsonPlate {
+                    index: plate.plate_index,
+                    output_path: plate.output_path.to_string(),
+                    instance_count: plate.plate_instance_count,
+                    instances: plate
+                        .instances
+                        .into_iter()
+                        .map(|instance| JsonInstance {
+                            display_name: instance.display_name,
+                            source_path: instance.source_path,
+                            instance_number: instance.instance_number,
+                            quantity_index: instance.quantity_index,
+                            x_mm: instance.x_mm,
+                            y_mm: instance.y_mm,
+                            rotation_degrees: instance.rotation_degrees,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }),
+        PlacementReportSet::Failed(set) => JsonSet::Failed(JsonFailedSet {
+            index: set.index,
+            name: set.name.clone(),
+            printer: set.printer.clone(),
+            source_kind: set.source_kind.as_str(),
+            status: "failed",
+            error: JsonSetError {
+                kind: set.error_kind.clone(),
+                message: set.error_message.clone(),
+            },
+        }),
     }
 }
 
-fn instance_rows(set: &PlacementReportSet<'_>) -> Vec<PlateRows> {
+fn instance_rows(set: &PlacementReportSuccessSet<'_>) -> Vec<PlateRows> {
     let mut next_instance_number = 1;
     let mut per_part_counts = vec![0usize; set.parts.len()];
 
@@ -640,8 +707,8 @@ mod writer_tests {
         .unwrap()
     }
 
-    fn fixture_report_set<'a>(result: &'a PackResult) -> PlacementReportSet<'a> {
-        PlacementReportSet {
+    fn fixture_report_set<'a>(result: &'a PackResult) -> PlacementReportSuccessSet<'a> {
+        PlacementReportSuccessSet {
             index: 0,
             name: "brackets",
             printer: "mk4",
@@ -693,7 +760,7 @@ mod writer_tests {
         write_placement_report(
             &path,
             PlacementReportFormat::Json,
-            &fixture_context(vec![set]),
+            &fixture_context(vec![PlacementReportSet::Success(set)]),
         )
         .unwrap();
 
@@ -701,6 +768,7 @@ mod writer_tests {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(value["run"]["tool_version"], "0.test");
         assert_eq!(value["run"]["selected_sets"][0], "brackets");
+        assert_eq!(value["sets"][0]["status"], "success");
         assert_eq!(value["sets"][0]["bed"]["x_mm"], 250.0);
         assert_eq!(
             value["sets"][0]["warnings"][0],
@@ -739,12 +807,13 @@ mod writer_tests {
         write_placement_report(
             &path,
             PlacementReportFormat::Json,
-            &fixture_context(vec![set]),
+            &fixture_context(vec![PlacementReportSet::Success(set)]),
         )
         .unwrap();
 
         let value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["sets"][0]["status"], "success");
         assert_eq!(value["sets"][0]["usable_rect"]["left_mm"], 10.0);
         assert_eq!(value["sets"][0]["usable_rect"]["bottom_mm"], 5.0);
         assert_eq!(value["sets"][0]["usable_rect"]["right_mm"], 240.0);
@@ -763,7 +832,7 @@ mod writer_tests {
         write_placement_report(
             &path,
             PlacementReportFormat::Csv,
-            &fixture_context(vec![set]),
+            &fixture_context(vec![PlacementReportSet::Success(set)]),
         )
         .unwrap();
 
@@ -819,7 +888,7 @@ mod writer_tests {
         write_placement_report(
             &path,
             PlacementReportFormat::Csv,
-            &fixture_context(vec![set]),
+            &fixture_context(vec![PlacementReportSet::Success(set)]),
         )
         .unwrap();
 
