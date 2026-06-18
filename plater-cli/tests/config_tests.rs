@@ -4,7 +4,7 @@ use plater_cli::config::{
     merge_configs,
 };
 use plater_cli::global_config::{ConfigSearchDirs, GlobalConfigRequest, load_global_config};
-use plater_core::{BedMargins, KeepOutZone};
+use plater_core::{BedMargins, BedShape, KeepOutZone};
 
 #[test]
 fn config_parses_project_sets_and_printers() {
@@ -23,7 +23,10 @@ fn config_parses_project_sets_and_printers() {
     )
     .unwrap();
 
-    assert_eq!(config.printers["mk4"].bed.x, 250.0);
+    assert_eq!(
+        config.printers["mk4"].to_profile("mk4").unwrap().bed.x,
+        250.0
+    );
     assert_eq!(config.sets[0].name, "brackets");
     assert_eq!(config.sets[0].include, vec!["left"]);
 }
@@ -75,7 +78,10 @@ fn merge_order_is_defaults_global_project_cli() {
         merged.defaults.placement_rotation_step_degrees,
         PlacementRotationStepConfig::OneEighty
     );
-    assert_eq!(merged.printers["mk4"].bed.x, 250.0);
+    assert_eq!(
+        merged.printers["mk4"].to_profile("mk4").unwrap().bed.x,
+        250.0
+    );
     assert_eq!(
         merged.warnings,
         vec!["local printer overrides global profile: mk4"]
@@ -95,8 +101,9 @@ fn built_in_default_printer_is_available_when_no_printers_are_defined() {
 
     let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
 
-    assert_eq!(merged.printers["default"].bed.x, 300.0);
-    assert_eq!(merged.printers["default"].bed.y, 300.0);
+    let default_printer = merged.printers["default"].to_profile("default").unwrap();
+    assert_eq!(default_printer.bed.x, 300.0);
+    assert_eq!(default_printer.bed.y, 300.0);
     assert_eq!(
         merged.printers["default"].constraints().unwrap().margins,
         BedMargins::default()
@@ -133,9 +140,79 @@ fn project_can_override_built_in_default_printer_without_shadow_warning() {
 
     let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
 
-    assert_eq!(merged.printers["default"].bed.x, 180.0);
+    assert_eq!(
+        merged.printers["default"]
+            .to_profile("default")
+            .unwrap()
+            .bed
+            .x,
+        180.0
+    );
     assert_eq!(merged.sets[0].printer, "default");
     assert!(merged.warnings.is_empty());
+}
+
+#[test]
+fn explicit_rectangle_and_circle_beds_parse() {
+    let config = load_project_config(
+        r#"
+        [printers.mk4]
+        bed = { shape = "rectangle", x = 250, y = 210 }
+
+        [printers.delta]
+        bed = { shape = "circle", diameter = 220 }
+
+        [[sets]]
+        name = "round"
+        printer = "delta"
+        source = { type = "directories", directories = ["parts"] }
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(None, config, CliOverrides::default()).unwrap();
+    let delta = merged.printers["delta"].to_profile("delta").unwrap();
+    assert_eq!(delta.bed.x, 220.0);
+    assert_eq!(delta.bed.y, 220.0);
+    assert_eq!(delta.bed_shape, BedShape::Circle { diameter: 220.0 });
+
+    let mk4 = merged.printers["mk4"].to_profile("mk4").unwrap();
+    assert_eq!(mk4.bed_shape, BedShape::Rectangle);
+}
+
+#[test]
+fn circle_bed_rejects_xy_and_asymmetric_margin_syntax() {
+    let mixed = load_project_config(
+        r#"
+        [printers.delta]
+        bed = { shape = "circle", diameter = 220, x = 220 }
+        "#,
+    )
+    .unwrap_err();
+    assert!(format!("{mixed:#}").contains("config TOML could not be parsed"));
+
+    let config = load_project_config(
+        r#"
+        [printers.delta]
+        bed = { shape = "circle", diameter = 220 }
+        margin = [1, 1, 1, 1]
+        "#,
+    )
+    .unwrap();
+    let error = merge_configs(None, config, CliOverrides::default()).unwrap_err();
+    assert!(format!("{error:#}").contains("circular beds support only scalar margin"));
+}
+
+#[test]
+fn rectangle_bed_rejects_diameter() {
+    let error = load_project_config(
+        r#"
+        [printers.bad]
+        bed = { shape = "rectangle", x = 200, y = 200, diameter = 200 }
+        "#,
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("config TOML could not be parsed"));
 }
 
 #[test]
@@ -808,7 +885,14 @@ fn auto_global_config_can_supply_default_printer() {
 
     let merged = merge_configs(global, project, CliOverrides::default()).unwrap();
 
-    assert_eq!(merged.printers["default"].bed.x, 180.0);
+    assert_eq!(
+        merged.printers["default"]
+            .to_profile("default")
+            .unwrap()
+            .bed
+            .x,
+        180.0
+    );
     assert!(merged.warnings.is_empty());
 }
 

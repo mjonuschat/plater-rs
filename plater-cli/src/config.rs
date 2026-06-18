@@ -132,14 +132,72 @@ pub struct PartialDefaultsConfig {
     pub scale_percent: Option<u64>,
 }
 
-/// Two-dimensional printer bed dimensions from config, in millimeters.
+/// Two-dimensional printer bed definition from config.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum BedConfig {
+    /// Current shorthand rectangle config: `{ x = ..., y = ... }`.
+    Rectangle(RectangleBedConfig),
+    /// Explicit shape-tagged config.
+    Shaped(ShapedBedConfig),
+}
+
+/// Rectangle bed dimensions from config.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BedConfig {
+pub struct RectangleBedConfig {
     /// Printable width along the X axis, in millimeters.
     pub x: f64,
     /// Printable depth along the Y axis, in millimeters.
     pub y: f64,
+}
+
+/// Shape-tagged bed config.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(tag = "shape", deny_unknown_fields)]
+pub enum ShapedBedConfig {
+    /// Explicit rectangle bed.
+    #[serde(rename = "rectangle")]
+    Rectangle {
+        /// Printable width along the X axis, in millimeters.
+        x: f64,
+        /// Printable depth along the Y axis, in millimeters.
+        y: f64,
+    },
+    /// Circular bed described by diameter.
+    #[serde(rename = "circle")]
+    Circle {
+        /// Circular bed diameter in millimeters.
+        diameter: f64,
+    },
+}
+
+impl BedConfig {
+    fn resolve(self) -> (BedSize, BedShape) {
+        match self {
+            Self::Rectangle(rectangle) => (
+                BedSize {
+                    x: rectangle.x,
+                    y: rectangle.y,
+                },
+                BedShape::Rectangle,
+            ),
+            Self::Shaped(ShapedBedConfig::Rectangle { x, y }) => {
+                (BedSize { x, y }, BedShape::Rectangle)
+            }
+            Self::Shaped(ShapedBedConfig::Circle { diameter }) => (
+                BedSize {
+                    x: diameter,
+                    y: diameter,
+                },
+                BedShape::Circle { diameter },
+            ),
+        }
+    }
+
+    fn is_circle(self) -> bool {
+        matches!(self, Self::Shaped(ShapedBedConfig::Circle { .. }))
+    }
 }
 
 /// Printer bed margin config, either one value for every side or four sides.
@@ -215,13 +273,14 @@ impl PrinterConfig {
 
     /// Converts this config printer into a validated core printer profile.
     pub fn to_profile(&self, name: &str) -> Result<PrinterProfile> {
+        if self.bed.is_circle() && matches!(self.margin, Some(MarginConfig::Sides(_))) {
+            bail!("circular beds support only scalar margin");
+        }
+        let (bed, bed_shape) = self.bed.resolve();
         let profile = PrinterProfile {
             name: name.to_owned(),
-            bed: BedSize {
-                x: self.bed.x,
-                y: self.bed.y,
-            },
-            bed_shape: BedShape::Rectangle,
+            bed,
+            bed_shape,
             constraints: self.constraints()?,
         };
         profile
@@ -401,7 +460,7 @@ pub fn merge_configs(
 
 fn built_in_default_printer() -> PrinterConfig {
     PrinterConfig {
-        bed: BedConfig { x: 300.0, y: 300.0 },
+        bed: BedConfig::Rectangle(RectangleBedConfig { x: 300.0, y: 300.0 }),
         margin: None,
         keep_out_zones: vec![],
     }
