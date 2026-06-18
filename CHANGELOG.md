@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0] - 2026-06-18
+
+### Bug Fixes
+
+#### Core
+- Reject unindexable committed placements
+
+
+
+### Refactor
+
+#### Cli
+- Centralize output path layout
+- Move output replacement controls
+- Derive packed bed from printer
+- Split run orchestration
+- Split placement report writers
+
+
+#### Core
+- Split 3mf output writers
+- Split nesting geometry and occupancy
+- Split candidate search and centering
+- Group candidate search invariants
+- Simplify occupancy grid cache
+
+
+#### General
+- Tighten module visibility
+
+
+
 ## [0.9.0] - 2026-06-18
 
 ### Features
@@ -277,6 +309,7 @@ All notable changes to this project will be documented in this file.
 
 
 
+[0.10.0]: https://github.com/mjonuschat/plater-rs/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/mjonuschat/plater-rs/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/mjonuschat/plater-rs/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/mjonuschat/plater-rs/compare/v0.6.0...v0.7.0
