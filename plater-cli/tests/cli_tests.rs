@@ -416,6 +416,8 @@ fn placement_report_writes_default_json_report() {
             r#"
             [printers.mk4]
             bed = {{ x = 50, y = 50 }}
+            margin = 5
+            keep_out_zones = [{{ left = 40, bottom = 40, right = 45, top = 45 }}]
 
             [[sets]]
             name = "brackets"
@@ -444,6 +446,11 @@ fn placement_report_writes_default_json_report() {
     assert_eq!(value["run"]["thread_count"], 1);
     assert_eq!(value["run"]["selected_sets"][0], "brackets");
     assert_eq!(value["sets"][0]["source_kind"], "directories");
+    assert_eq!(value["sets"][0]["usable_rect"]["left_mm"], 5.0);
+    assert_eq!(value["sets"][0]["usable_rect"]["bottom_mm"], 5.0);
+    assert_eq!(value["sets"][0]["usable_rect"]["right_mm"], 45.0);
+    assert_eq!(value["sets"][0]["usable_rect"]["top_mm"], 45.0);
+    assert_eq!(value["sets"][0]["keep_out_zones"][0]["left_mm"], 40.0);
     assert_eq!(
         value["sets"][0]["plates"][0]["instances"]
             .as_array()
@@ -451,6 +458,9 @@ fn placement_report_writes_default_json_report() {
             .len(),
         2
     );
+    let first_instance = &value["sets"][0]["plates"][0]["instances"][0];
+    assert!(first_instance["x_mm"].as_f64().unwrap() >= 5.0);
+    assert!(first_instance["y_mm"].as_f64().unwrap() >= 5.0);
     assert_eq!(
         value["sets"][0]["plates"][0]["instances"][1]["quantity_index"],
         2

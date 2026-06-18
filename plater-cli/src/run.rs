@@ -204,24 +204,33 @@ pub fn run(args: Args) -> Result<()> {
 
         let report_sets = packed_sets
             .iter()
-            .map(|packed| PlacementReportSet {
-                index: packed.index,
-                name: &packed.set.name,
-                printer: &packed.set.printer,
-                bed: packed.printer_bed,
-                spacing: merged.defaults.spacing,
-                source_kind: source_kind(&packed.set.source),
-                elapsed_seconds: packed.elapsed_seconds,
-                warnings: packed.result.warnings.clone(),
-                parts: &packed.result.parts,
-                plates: &packed.result.plates,
-                plate_output_paths: plate_output_paths(
-                    &merged.defaults.output_dir,
-                    output_format,
-                    packed,
-                ),
+            .map(|packed| {
+                let usable_rect = packed
+                    .printer
+                    .usable_rect()
+                    .map_err(anyhow::Error::msg)
+                    .with_context(|| format!("invalid printer profile {}", packed.set.printer))?;
+                Ok(PlacementReportSet {
+                    index: packed.index,
+                    name: &packed.set.name,
+                    printer: &packed.set.printer,
+                    bed: packed.printer_bed,
+                    usable_rect,
+                    keep_out_zones: packed.printer.constraints.keep_out_zones.clone(),
+                    spacing: merged.defaults.spacing,
+                    source_kind: source_kind(&packed.set.source),
+                    elapsed_seconds: packed.elapsed_seconds,
+                    warnings: packed.result.warnings.clone(),
+                    parts: &packed.result.parts,
+                    plates: &packed.result.plates,
+                    plate_output_paths: plate_output_paths(
+                        &merged.defaults.output_dir,
+                        output_format,
+                        packed,
+                    ),
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
 
         let context = PlacementReportContext {
             tool_version: env!("CARGO_PKG_VERSION"),
@@ -305,10 +314,10 @@ fn pack_one_set(
     let set = discovered_set.set;
     let parts = discovered_set.parts;
     let printer_config = &merged.printers[&set.printer];
-    let printer_bed = BedSize {
-        x: printer_config.bed.x,
-        y: printer_config.bed.y,
-    };
+    let printer = printer_config
+        .to_profile(&set.printer)
+        .with_context(|| format!("invalid printer profile {}", set.printer))?;
+    let printer_bed = printer.bed;
     let set_started = Instant::now();
     let file_count = parts.len();
     let instance_count = parts.iter().map(|part| part.quantity).sum::<usize>();
@@ -320,11 +329,7 @@ fn pack_one_set(
 
     let request = plater_core::PackRequest {
         set_name: set.name.clone(),
-        printer: PrinterProfile {
-            name: set.printer.clone(),
-            bed: printer_bed,
-            constraints: Default::default(),
-        },
+        printer: printer.clone(),
         spacing: merged.defaults.spacing,
         rotation_step: merged.defaults.placement_rotation_step_degrees.into(),
         parts,
@@ -367,6 +372,7 @@ fn pack_one_set(
     Ok(PackedSet {
         index: discovered_set.index,
         set,
+        printer,
         printer_bed,
         result,
         elapsed_seconds: set_started.elapsed().as_secs_f64(),
@@ -395,6 +401,7 @@ struct DiscoveredSet {
 struct PackedSet {
     index: usize,
     set: ResolvedSetConfig,
+    printer: PrinterProfile,
     printer_bed: BedSize,
     result: PackResult,
     elapsed_seconds: f64,

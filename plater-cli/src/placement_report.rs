@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::ValueEnum;
-use plater_core::{BedSize, PackWarning, PackablePart, PartSource, Plate};
+use plater_core::{BedSize, KeepOutZone, PackWarning, PackablePart, PartSource, Plate, UsableRect};
 use serde::Serialize;
 
 use crate::config::{Layout, Slicer};
@@ -115,6 +115,10 @@ pub struct PlacementReportSet<'a> {
     pub printer: &'a str,
     /// Full bed size.
     pub bed: BedSize,
+    /// Margin-inset usable bed rectangle.
+    pub usable_rect: UsableRect,
+    /// Rectangular unavailable bed areas in config order.
+    pub keep_out_zones: Vec<KeepOutZone>,
     /// Requested spacing in millimeters.
     pub spacing: f64,
     /// Source kind.
@@ -215,6 +219,7 @@ fn write_csv_report(path: &Utf8Path, context: &PlacementReportContext<'_>) -> Re
 
     for set in &context.sets {
         let warnings = rendered_warnings(&set.warnings).join("; ");
+        let keep_out_zones = format_keep_out_zones(&set.keep_out_zones);
         for plate_rows in instance_rows(set) {
             for row in plate_rows.instances {
                 writer.serialize(CsvRow {
@@ -230,6 +235,11 @@ fn write_csv_report(path: &Utf8Path, context: &PlacementReportContext<'_>) -> Re
                     printer: set.printer,
                     bed_x_mm: set.bed.x,
                     bed_y_mm: set.bed.y,
+                    usable_left_mm: set.usable_rect.left,
+                    usable_bottom_mm: set.usable_rect.bottom,
+                    usable_right_mm: set.usable_rect.right,
+                    usable_top_mm: set.usable_rect.top,
+                    keep_out_zones: &keep_out_zones,
                     spacing_mm: set.spacing,
                     set_elapsed_seconds: set.elapsed_seconds,
                     set_warnings: &warnings,
@@ -275,6 +285,8 @@ struct JsonSet {
     name: String,
     printer: String,
     bed: JsonBed,
+    usable_rect: JsonUsableRect,
+    keep_out_zones: Vec<JsonKeepOutZone>,
     spacing: f64,
     source_kind: &'static str,
     elapsed_seconds: f64,
@@ -286,6 +298,22 @@ struct JsonSet {
 struct JsonBed {
     x_mm: f64,
     y_mm: f64,
+}
+
+#[derive(Serialize)]
+struct JsonUsableRect {
+    left_mm: f64,
+    bottom_mm: f64,
+    right_mm: f64,
+    top_mm: f64,
+}
+
+#[derive(Serialize)]
+struct JsonKeepOutZone {
+    left_mm: f64,
+    bottom_mm: f64,
+    right_mm: f64,
+    top_mm: f64,
 }
 
 #[derive(Serialize)]
@@ -321,6 +349,11 @@ struct CsvRow<'a> {
     printer: &'a str,
     bed_x_mm: f64,
     bed_y_mm: f64,
+    usable_left_mm: f64,
+    usable_bottom_mm: f64,
+    usable_right_mm: f64,
+    usable_top_mm: f64,
+    keep_out_zones: &'a str,
     spacing_mm: f64,
     set_elapsed_seconds: f64,
     set_warnings: &'a str,
@@ -362,6 +395,22 @@ fn json_set(set: &PlacementReportSet<'_>) -> JsonSet {
             x_mm: set.bed.x,
             y_mm: set.bed.y,
         },
+        usable_rect: JsonUsableRect {
+            left_mm: set.usable_rect.left,
+            bottom_mm: set.usable_rect.bottom,
+            right_mm: set.usable_rect.right,
+            top_mm: set.usable_rect.top,
+        },
+        keep_out_zones: set
+            .keep_out_zones
+            .iter()
+            .map(|zone| JsonKeepOutZone {
+                left_mm: zone.left,
+                bottom_mm: zone.bottom,
+                right_mm: zone.right,
+                top_mm: zone.top,
+            })
+            .collect(),
         spacing: set.spacing,
         source_kind: set.source_kind.as_str(),
         elapsed_seconds: set.elapsed_seconds,
@@ -430,6 +479,30 @@ fn instance_rows(set: &PlacementReportSet<'_>) -> Vec<PlateRows> {
 
 fn rendered_warnings(warnings: &[PackWarning]) -> Vec<String> {
     warnings.iter().map(pack_warning_text).collect()
+}
+
+fn format_keep_out_zones(zones: &[KeepOutZone]) -> String {
+    zones
+        .iter()
+        .map(|zone| {
+            format!(
+                "{},{},{},{}",
+                format_report_number(zone.left),
+                format_report_number(zone.bottom),
+                format_report_number(zone.right),
+                format_report_number(zone.top)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn format_report_number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        value.to_string()
+    }
 }
 
 fn part_source_path(part: &PackablePart) -> String {
@@ -531,8 +604,8 @@ mod writer_tests {
     use super::*;
 
     use plater_core::{
-        BedSize, PackRequest, PackResult, PackWarning, PartSource, PlacementRotationStep,
-        PrinterProfile, ResolvedPart,
+        BedSize, KeepOutZone, PackRequest, PackResult, PackWarning, PartSource,
+        PlacementRotationStep, PrinterProfile, ResolvedPart, UsableRect,
     };
     use tempfile::tempdir;
 
@@ -576,6 +649,13 @@ mod writer_tests {
             name: "brackets",
             printer: "mk4",
             bed: BedSize { x: 250.0, y: 210.0 },
+            usable_rect: UsableRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 250.0,
+                top: 210.0,
+            },
+            keep_out_zones: vec![],
             spacing: 2.0,
             source_kind: SourceKind::Directories,
             elapsed_seconds: 1.25,
@@ -640,6 +720,42 @@ mod writer_tests {
     }
 
     #[test]
+    fn json_report_includes_usable_rect_and_keep_out_zones() {
+        let temp = tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+        let path = root.join("report.json");
+        let result = fixture_pack_result(&root, 1);
+        let mut set = fixture_report_set(&result);
+        set.usable_rect = UsableRect {
+            left: 10.0,
+            bottom: 5.0,
+            right: 240.0,
+            top: 200.0,
+        };
+        set.keep_out_zones = vec![KeepOutZone {
+            left: 20.0,
+            bottom: 30.0,
+            right: 40.0,
+            top: 50.0,
+        }];
+
+        write_placement_report(
+            &path,
+            PlacementReportFormat::Json,
+            &fixture_context(vec![set]),
+        )
+        .unwrap();
+
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["sets"][0]["usable_rect"]["left_mm"], 10.0);
+        assert_eq!(value["sets"][0]["usable_rect"]["bottom_mm"], 5.0);
+        assert_eq!(value["sets"][0]["usable_rect"]["right_mm"], 240.0);
+        assert_eq!(value["sets"][0]["usable_rect"]["top_mm"], 200.0);
+        assert_eq!(value["sets"][0]["keep_out_zones"][0]["left_mm"], 20.0);
+    }
+
+    #[test]
     fn csv_report_writes_one_row_per_instance_with_escaped_warnings() {
         let temp = tempdir().unwrap();
         let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
@@ -673,6 +789,65 @@ mod writer_tests {
             &row[warning_index],
             "gear has a disconnected multi-island footprint"
         );
+    }
+
+    #[test]
+    fn csv_report_includes_usable_rect_and_quoted_keep_out_zones() {
+        let temp = tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+        let path = root.join("report.csv");
+        let result = fixture_pack_result(&root, 1);
+        let mut set = fixture_report_set(&result);
+        set.usable_rect = UsableRect {
+            left: 10.0,
+            bottom: 5.0,
+            right: 240.0,
+            top: 200.0,
+        };
+        set.keep_out_zones = vec![
+            KeepOutZone {
+                left: 20.0,
+                bottom: 30.0,
+                right: 40.0,
+                top: 50.0,
+            },
+            KeepOutZone {
+                left: 60.0,
+                bottom: 70.0,
+                right: 80.0,
+                top: 90.0,
+            },
+        ];
+
+        write_placement_report(
+            &path,
+            PlacementReportFormat::Csv,
+            &fixture_context(vec![set]),
+        )
+        .unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut rows = csv::Reader::from_reader(text.as_bytes());
+        let headers = rows.headers().unwrap().clone();
+        for header in [
+            "usable_left_mm",
+            "usable_bottom_mm",
+            "usable_right_mm",
+            "usable_top_mm",
+            "keep_out_zones",
+        ] {
+            assert!(headers.iter().any(|actual| actual == header));
+        }
+        let records = rows
+            .records()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        let row = &records[0];
+        let keep_out_index = headers
+            .iter()
+            .position(|header| header == "keep_out_zones")
+            .unwrap();
+        assert_eq!(&row[keep_out_index], "20,30,40,50;60,70,80,90");
     }
 }
 
