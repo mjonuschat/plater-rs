@@ -238,12 +238,25 @@ fn writes_prusa_style_multibed_3mf_zip() {
 
     write_prusa_multibed_3mf(&path, &parts, &plates, BedSize { x: 300.0, y: 300.0 }).unwrap();
 
+    assert_eq!(
+        zip_entry_names(&path),
+        vec![
+            "3D/3dmodel.model".to_owned(),
+            "Metadata/Slic3r_PE.config".to_owned(),
+            "[Content_Types].xml".to_owned(),
+            "_rels/.rels".to_owned(),
+        ]
+    );
     assert!(read_zip_entry(&path, "[Content_Types].xml").contains("<Types"));
     assert!(read_zip_entry(&path, "_rels/.rels").contains("<Relationships"));
     let model = read_zip_entry(&path, "3D/3dmodel.model");
+    let config = read_zip_entry(&path, "Metadata/Slic3r_PE.config");
 
     assert!(model.contains("xmlns:slic3rpe=\"http://schemas.slic3r.org/3mf/2017/06\""));
     assert!(model.contains("<metadata name=\"slic3rpe:Version3mf\">1</metadata>"));
+    assert!(config.contains("; bed_shape = 0x0,300x0,300x300,0x300"));
+    assert!(config.contains("; max_print_height = 1000"));
+    assert!(config.contains("; printer_settings_id = plater-rs generated bed"));
     assert_eq!(
         model
             .matches("<object id=\"1\" type=\"model\" name=\"gear\"")
