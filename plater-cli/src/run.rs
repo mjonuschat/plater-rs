@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Local;
 use clap::{CommandFactory, Parser};
-use plater_core::{BedSize, PackProgress, PackResult, PrinterProfile, ResolvedPart};
+use plater_core::{PackProgress, PackResult, PrinterProfile, ResolvedPart};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::args::{Args, Command};
@@ -271,7 +271,7 @@ pub fn run(args: Args) -> CliResult<()> {
                     index: packed.index,
                     name: &packed.set.name,
                     printer: &packed.set.printer,
-                    bed: packed.printer_bed,
+                    bed: packed.printer.bed,
                     usable_rect,
                     keep_out_zones: packed.printer.constraints.keep_out_zones.clone(),
                     spacing: merged.defaults.spacing,
@@ -432,7 +432,7 @@ fn write_packed_set(
                 &single_file_output_path,
                 &packed.result.parts,
                 &packed.result.plates,
-                packed.printer_bed,
+                packed.printer.bed,
             )
             .with_context(|| format!("failed to write {}", single_file_output_path))?;
         }
@@ -450,7 +450,7 @@ fn write_packed_set(
                 &single_file_output_path,
                 &packed.result.parts,
                 &packed.result.plates,
-                packed.printer_bed,
+                packed.printer.bed,
             )
             .with_context(|| format!("failed to write {}", single_file_output_path))?;
         }
@@ -623,7 +623,6 @@ fn pack_one_set(
     let printer = printer_config
         .to_profile(&set.printer)
         .with_context(|| format!("invalid printer profile {}", set.printer))?;
-    let printer_bed = printer.bed;
     let set_started = Instant::now();
     let file_count = parts.len();
     let instance_count = parts.iter().map(|part| part.quantity).sum::<usize>();
@@ -691,7 +690,6 @@ fn pack_one_set(
         index: discovered_set.index,
         set,
         printer,
-        printer_bed,
         result,
         elapsed_seconds: set_started.elapsed().as_secs_f64(),
     })
@@ -771,7 +769,7 @@ fn placement_report_success_set<'a>(
         index: packed.index,
         name: &packed.set.name,
         printer: &packed.set.printer,
-        bed: packed.printer_bed,
+        bed: packed.printer.bed,
         usable_rect,
         keep_out_zones: packed.printer.constraints.keep_out_zones.clone(),
         spacing: merged.defaults.spacing,
@@ -796,7 +794,6 @@ struct PackedSet {
     index: usize,
     set: ResolvedSetConfig,
     printer: PrinterProfile,
-    printer_bed: BedSize,
     result: PackResult,
     elapsed_seconds: f64,
 }
