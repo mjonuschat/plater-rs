@@ -1,8 +1,8 @@
 mod fixtures;
 
 use plater_core::{
-    BedConstraints, BedMargins, BedSize, KeepOutZone, ModelTransform, PackRequest, PackWarning,
-    PartSource, PlacementRotationStep, PrinterProfile, ResolvedPart, pack,
+    BedConstraints, BedMargins, BedShape, BedSize, KeepOutZone, ModelTransform, PackRequest,
+    PackWarning, PartSource, PlacementRotationStep, PrinterProfile, ResolvedPart, pack,
 };
 use tempfile::tempdir;
 
@@ -17,6 +17,7 @@ fn pack_loads_extracts_expands_and_nests() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 25.0, y: 15.0 },
+            bed_shape: BedShape::Rectangle,
             constraints: Default::default(),
         },
         spacing: 0.0,
@@ -47,6 +48,7 @@ fn pack_returns_stable_results_across_runs() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 25.0, y: 15.0 },
+            bed_shape: BedShape::Rectangle,
             constraints: Default::default(),
         },
         spacing: 0.0,
@@ -82,6 +84,7 @@ fn pack_bakes_model_transform_before_footprint_extraction() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 20.0, y: 20.0 },
+            bed_shape: BedShape::Rectangle,
             constraints: Default::default(),
         },
         spacing: 0.0,
@@ -131,6 +134,7 @@ fn non_cardinal_model_rotation_is_deterministic_across_pack_runs() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 40.0, y: 40.0 },
+            bed_shape: BedShape::Rectangle,
             constraints: Default::default(),
         },
         spacing: 0.0,
@@ -167,6 +171,7 @@ fn central_keep_out_skips_centering_with_warning() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 60.0, y: 60.0 },
+            bed_shape: BedShape::Rectangle,
             constraints: BedConstraints {
                 margins: BedMargins::default(),
                 keep_out_zones: vec![KeepOutZone {

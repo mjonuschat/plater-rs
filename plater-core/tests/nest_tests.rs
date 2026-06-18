@@ -1,7 +1,7 @@
 use geo::{Coord, LineString, MultiPolygon, Polygon};
 use plater_core::{
-    BedConstraints, BedMargins, BedSize, Footprint, KeepOutZone, Mesh, ModelTransform, PackError,
-    PackablePart, PartSource, PlacementRotationStep, PrinterProfile, nest_parts,
+    BedConstraints, BedMargins, BedShape, BedSize, Footprint, KeepOutZone, Mesh, ModelTransform,
+    PackError, PackablePart, PartSource, PlacementRotationStep, PrinterProfile, nest_parts,
 };
 
 fn rect_poly(x: f64, y: f64, width: f64, height: f64) -> Polygon<f64> {
@@ -115,6 +115,7 @@ fn constrained_printer(width: f64, height: f64, constraints: BedConstraints) -> 
             x: width,
             y: height,
         },
+        bed_shape: BedShape::Rectangle,
         constraints,
     }
 }

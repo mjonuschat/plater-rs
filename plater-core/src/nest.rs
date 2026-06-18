@@ -1523,6 +1523,7 @@ mod tests {
         let printer = PrinterProfile {
             name: "test".to_owned(),
             bed: crate::BedSize { x: 50.0, y: 50.0 },
+            bed_shape: crate::BedShape::Rectangle,
             constraints: Default::default(),
         };
         let instances = [0, 0, 1, 1, 2, 2, 2, 2];
@@ -1564,6 +1565,7 @@ mod tests {
         let printer = PrinterProfile {
             name: "dense".to_owned(),
             bed: crate::BedSize { x: 80.0, y: 70.0 },
+            bed_shape: crate::BedShape::Rectangle,
             constraints: Default::default(),
         };
         let instances = [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2];

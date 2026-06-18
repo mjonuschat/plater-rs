@@ -4,7 +4,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use camino::Utf8PathBuf;
 use clap::ValueEnum;
 use plater_core::{
-    BedConstraints, BedMargins, BedSize, KeepOutZone, ModelTransform, PrinterProfile,
+    BedConstraints, BedMargins, BedShape, BedSize, KeepOutZone, ModelTransform, PrinterProfile,
 };
 use serde::Deserialize;
 
@@ -221,6 +221,7 @@ impl PrinterConfig {
                 x: self.bed.x,
                 y: self.bed.y,
             },
+            bed_shape: BedShape::Rectangle,
             constraints: self.constraints()?,
         };
         profile

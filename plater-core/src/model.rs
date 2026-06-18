@@ -12,6 +12,19 @@ pub struct BedSize {
     pub y: f64,
 }
 
+/// Resolved printable bed shape.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum BedShape {
+    /// Axis-aligned rectangular bed using `BedSize { x, y }`.
+    #[default]
+    Rectangle,
+    /// Circular bed represented by its diameter in millimeters.
+    Circle {
+        /// Circle diameter in millimeters.
+        diameter: f64,
+    },
+}
+
 /// Axis-aligned rectangle in printer-bed coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UsableRect {
@@ -134,6 +147,8 @@ pub struct PrinterProfile {
     pub name: String,
     /// Full printable bed size before applying per-job spacing margins.
     pub bed: BedSize,
+    /// Resolved printable bed shape.
+    pub bed_shape: BedShape,
     /// Resolved physical bed constraints for this printer.
     pub constraints: BedConstraints,
 }
@@ -182,6 +197,28 @@ impl PrinterProfile {
     /// Validates bed dimensions, margins, and keep-out zones.
     pub fn validate_constraints(&self) -> Result<UsableRect, String> {
         let usable = self.usable_rect()?;
+        match self.bed_shape {
+            BedShape::Rectangle => {}
+            BedShape::Circle { diameter } => {
+                if !diameter.is_finite() || diameter <= 0.0 {
+                    return Err(
+                        "circular bed diameter must be finite and greater than zero".to_owned()
+                    );
+                }
+                if (self.bed.x - diameter).abs() > 0.000_001
+                    || (self.bed.y - diameter).abs() > 0.000_001
+                {
+                    return Err("circular bed diameter must match square bed bounds".to_owned());
+                }
+                let margins = self.constraints.margins;
+                if (margins.top - margins.right).abs() > 0.000_001
+                    || (margins.top - margins.bottom).abs() > 0.000_001
+                    || (margins.top - margins.left).abs() > 0.000_001
+                {
+                    return Err("circular beds require equal margins".to_owned());
+                }
+            }
+        }
         for zone in &self.constraints.keep_out_zones {
             for (name, value) in [
                 ("left", zone.left),

@@ -1,7 +1,7 @@
 use geo::MultiPolygon;
 use plater_core::{
-    BedConstraints, BedMargins, BedSize, Footprint, KeepOutZone, ModelTransform, PackRequest,
-    PartSource, PlacementRotationStep, PrinterProfile, ResolvedPart, UsableRect,
+    BedConstraints, BedMargins, BedShape, BedSize, Footprint, KeepOutZone, ModelTransform,
+    PackRequest, PartSource, PlacementRotationStep, PrinterProfile, ResolvedPart, UsableRect,
 };
 
 #[test]
@@ -23,6 +23,7 @@ fn printer_usable_rect_applies_margins() {
     let printer = PrinterProfile {
         name: "mk4".to_owned(),
         bed: BedSize { x: 250.0, y: 210.0 },
+        bed_shape: BedShape::Rectangle,
         constraints: BedConstraints {
             margins: BedMargins {
                 top: 8.0,
@@ -50,6 +51,7 @@ fn default_constraints_leave_full_bed_usable() {
     let printer = PrinterProfile {
         name: "default".to_owned(),
         bed: BedSize { x: 300.0, y: 300.0 },
+        bed_shape: BedShape::Rectangle,
         constraints: BedConstraints::default(),
     };
 
@@ -65,10 +67,66 @@ fn default_constraints_leave_full_bed_usable() {
 }
 
 #[test]
+fn circular_bed_uses_square_bounding_rect() {
+    let printer = PrinterProfile {
+        name: "delta".to_owned(),
+        bed: BedSize { x: 220.0, y: 220.0 },
+        bed_shape: BedShape::Circle { diameter: 220.0 },
+        constraints: BedConstraints::default(),
+    };
+
+    assert_eq!(
+        printer.usable_rect().unwrap(),
+        UsableRect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 220.0,
+            top: 220.0,
+        }
+    );
+    assert_eq!(printer.bed_shape, BedShape::Circle { diameter: 220.0 });
+}
+
+#[test]
+fn circular_bed_rejects_non_square_resolved_bounds() {
+    let printer = PrinterProfile {
+        name: "bad-delta".to_owned(),
+        bed: BedSize { x: 220.0, y: 210.0 },
+        bed_shape: BedShape::Circle { diameter: 220.0 },
+        constraints: BedConstraints::default(),
+    };
+
+    let error = printer.validate_constraints().unwrap_err();
+    assert!(error.contains("circular bed diameter must match square bed bounds"));
+}
+
+#[test]
+fn circular_bed_rejects_asymmetric_resolved_margins() {
+    let printer = PrinterProfile {
+        name: "bad-delta".to_owned(),
+        bed: BedSize { x: 220.0, y: 220.0 },
+        bed_shape: BedShape::Circle { diameter: 220.0 },
+        constraints: BedConstraints {
+            margins: BedMargins {
+                top: 5.0,
+                right: 0.0,
+                bottom: 5.0,
+                left: 0.0,
+            },
+            keep_out_zones: vec![],
+        },
+    };
+
+    let error = printer.validate_constraints().unwrap_err();
+    assert!(error.contains("circular beds require equal margins"));
+}
+
+#[test]
 fn invalid_constraints_report_specific_message() {
     let printer = PrinterProfile {
         name: "bad".to_owned(),
         bed: BedSize { x: 100.0, y: 100.0 },
+        bed_shape: BedShape::Rectangle,
         constraints: BedConstraints {
             margins: BedMargins {
                 top: 60.0,
@@ -91,6 +149,7 @@ fn usable_rect_rejects_negative_margins_directly() {
     let printer = PrinterProfile {
         name: "bad".to_owned(),
         bed: BedSize { x: 100.0, y: 100.0 },
+        bed_shape: BedShape::Rectangle,
         constraints: BedConstraints {
             margins: BedMargins {
                 top: -1.0,
@@ -111,6 +170,7 @@ fn keep_out_zone_must_be_inside_full_bed() {
     let printer = PrinterProfile {
         name: "bad-zone".to_owned(),
         bed: BedSize { x: 100.0, y: 100.0 },
+        bed_shape: BedShape::Rectangle,
         constraints: BedConstraints {
             margins: BedMargins::default(),
             keep_out_zones: vec![KeepOutZone {
@@ -146,6 +206,7 @@ fn pack_request_keeps_resolved_model_separate_from_cli_config() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 250.0, y: 210.0 },
+            bed_shape: BedShape::Rectangle,
             constraints: BedConstraints::default(),
         },
         spacing: 2.0,

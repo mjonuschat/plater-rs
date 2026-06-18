@@ -604,7 +604,7 @@ mod writer_tests {
     use super::*;
 
     use plater_core::{
-        BedSize, KeepOutZone, PackRequest, PackResult, PackWarning, PartSource,
+        BedShape, BedSize, KeepOutZone, PackRequest, PackResult, PackWarning, PartSource,
         PlacementRotationStep, PrinterProfile, ResolvedPart, UsableRect,
     };
     use tempfile::tempdir;
@@ -629,6 +629,7 @@ mod writer_tests {
             printer: PrinterProfile {
                 name: "mk4".to_owned(),
                 bed: BedSize { x: 50.0, y: 50.0 },
+                bed_shape: BedShape::Rectangle,
                 constraints: Default::default(),
             },
             spacing: 2.0,

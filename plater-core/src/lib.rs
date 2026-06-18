@@ -16,9 +16,9 @@ pub use footprint::{
 };
 pub use input::load_stl_mesh;
 pub use model::{
-    BedConstraints, BedMargins, BedSize, Footprint, KeepOutZone, Mesh, ModelTransform, PackRequest,
-    PackResult, PackablePart, PartSource, Placement, PlacementRotationStep, Plate, Point3,
-    PrinterProfile, ResolvedPart, Triangle, UsableRect,
+    BedConstraints, BedMargins, BedShape, BedSize, Footprint, KeepOutZone, Mesh, ModelTransform,
+    PackRequest, PackResult, PackablePart, PartSource, Placement, PlacementRotationStep, Plate,
+    Point3, PrinterProfile, ResolvedPart, Triangle, UsableRect,
 };
 pub use nest::{nest_parts, nest_parts_with_progress};
 pub use output::{write_prusa_multibed_3mf, write_single_plate_3mf};

@@ -4,8 +4,8 @@ mod fixtures;
 
 use geo::{Coord, LineString, MultiPolygon, Polygon};
 use plater_core::{
-    BedSize, Footprint, Mesh, ModelTransform, PackError, PackablePart, PartSource, Placement,
-    Plate, Point3, Triangle, write_prusa_multibed_3mf, write_single_plate_3mf,
+    BedShape, BedSize, Footprint, Mesh, ModelTransform, PackError, PackablePart, PartSource,
+    Placement, Plate, Point3, Triangle, write_prusa_multibed_3mf, write_single_plate_3mf,
 };
 use tempfile::tempdir;
 use zip::ZipArchive;
@@ -392,6 +392,7 @@ fn writer_outputs_baked_model_transform_and_keeps_placement_transform_cardinal()
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 25.0, y: 25.0 },
+            bed_shape: BedShape::Rectangle,
             constraints: Default::default(),
         },
         spacing: 0.0,
