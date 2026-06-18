@@ -92,7 +92,7 @@ fn build_prusa_print_config(path: &Utf8Path, bed: BedSize) -> Result<String, Pac
     ))
 }
 
-pub(super) fn multibed_plate_translation(
+fn multibed_plate_translation(
     path: &Utf8Path,
     bed: BedSize,
     plate_index: usize,

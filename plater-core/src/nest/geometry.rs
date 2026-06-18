@@ -7,8 +7,8 @@ use crate::footprint::{CANDIDATE_QUANTIZATION_STEP, GEOMETRY_CLEARANCE_EPSILON, 
 use crate::{BedShape, KeepOutZone, PackablePart, Placement, Plate, PrinterProfile, UsableRect};
 
 pub(super) const AREA_CAPACITY_EPSILON: f64 = 0.000_001;
-pub(super) const CIRCLE_RADIAL_LOSS_TARGET: f64 = 0.25;
-pub(super) const CIRCLE_MIN_SEGMENTS: usize = 64;
+const CIRCLE_RADIAL_LOSS_TARGET: f64 = 0.25;
+const CIRCLE_MIN_SEGMENTS: usize = 64;
 pub(super) const CIRCLE_BOUNDARY_SEED_COUNT: usize = 16;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,7 +35,7 @@ pub(super) enum BoundsPrefilter {
     NeedsExact,
 }
 
-pub(super) fn keep_out_polygon(zone: KeepOutZone) -> Polygon<f64> {
+fn keep_out_polygon(zone: KeepOutZone) -> Polygon<f64> {
     Polygon::new(
         LineString::new(vec![
             Coord {
@@ -63,7 +63,7 @@ pub(super) fn keep_out_polygon(zone: KeepOutZone) -> Polygon<f64> {
     )
 }
 
-pub(super) fn keep_out_shape(zone: KeepOutZone) -> MultiPolygon<f64> {
+fn keep_out_shape(zone: KeepOutZone) -> MultiPolygon<f64> {
     MultiPolygon(vec![keep_out_polygon(zone)])
 }
 
@@ -190,7 +190,7 @@ pub(super) fn aabb_clear(left: Rect<f64>, right: Rect<f64>, clearance: f64) -> b
         || right.max().y + clearance < left.min().y
 }
 
-pub(super) fn rectangle_distance(left: Rect<f64>, right: Rect<f64>) -> f64 {
+fn rectangle_distance(left: Rect<f64>, right: Rect<f64>) -> f64 {
     let x_gap = if left.max().x < right.min().x {
         right.min().x - left.max().x
     } else if right.max().x < left.min().x {
@@ -209,7 +209,7 @@ pub(super) fn rectangle_distance(left: Rect<f64>, right: Rect<f64>) -> f64 {
     x_gap.hypot(y_gap)
 }
 
-pub(super) fn circle_segments(radius: f64) -> usize {
+fn circle_segments(radius: f64) -> usize {
     if !radius.is_finite() || radius <= 0.0 {
         return CIRCLE_MIN_SEGMENTS;
     }
@@ -222,11 +222,7 @@ pub(super) fn circle_segments(radius: f64) -> usize {
     }
 }
 
-pub(super) fn circle_polygon(
-    center_x: f64,
-    center_y: f64,
-    radius: f64,
-) -> Option<MultiPolygon<f64>> {
+fn circle_polygon(center_x: f64, center_y: f64, radius: f64) -> Option<MultiPolygon<f64>> {
     if !center_x.is_finite() || !center_y.is_finite() || !radius.is_finite() || radius <= 0.0 {
         return None;
     }
@@ -246,7 +242,7 @@ pub(super) fn circle_polygon(
     )]))
 }
 
-pub(super) fn circular_inner_bed(bed: &Bed, clearance: f64) -> Option<MultiPolygon<f64>> {
+fn circular_inner_bed(bed: &Bed, clearance: f64) -> Option<MultiPolygon<f64>> {
     let BedShape::Circle { .. } = bed.shape else {
         return None;
     };
@@ -256,7 +252,7 @@ pub(super) fn circular_inner_bed(bed: &Bed, clearance: f64) -> Option<MultiPolyg
     circle_polygon(center_x, center_y, radius)
 }
 
-pub(super) fn bed_is_rectangular(bed: &Bed) -> bool {
+fn bed_is_rectangular(bed: &Bed) -> bool {
     matches!(bed.shape, BedShape::Rectangle)
 }
 
@@ -310,7 +306,7 @@ pub(super) fn clear_of(
     multi_polygon_distance(left, right) > clearance
 }
 
-pub(super) fn multi_polygon_distance(left: &MultiPolygon<f64>, right: &MultiPolygon<f64>) -> f64 {
+fn multi_polygon_distance(left: &MultiPolygon<f64>, right: &MultiPolygon<f64>) -> f64 {
     left.0
         .iter()
         .flat_map(|left_polygon| {
@@ -387,7 +383,7 @@ pub(super) fn footprint_matches_bounds(shape: &MultiPolygon<f64>, bounds: Rect<f
         })
 }
 
-pub(super) fn approx_eq(left: f64, right: f64) -> bool {
+fn approx_eq(left: f64, right: f64) -> bool {
     (left - right).abs() <= CANDIDATE_QUANTIZATION_STEP
 }
 
@@ -444,7 +440,7 @@ pub(super) fn transform(shape: &MultiPolygon<f64>, placement: Placement) -> Mult
     )
 }
 
-pub(super) fn rotate_ring(ring: &LineString<f64>, angle_degrees: u16) -> LineString<f64> {
+fn rotate_ring(ring: &LineString<f64>, angle_degrees: u16) -> LineString<f64> {
     let angle = (angle_degrees as f64).to_radians();
     let (sin, cos) = angle.sin_cos();
     LineString::new(
@@ -458,7 +454,7 @@ pub(super) fn rotate_ring(ring: &LineString<f64>, angle_degrees: u16) -> LineStr
     )
 }
 
-pub(super) fn translate_ring(ring: &LineString<f64>, dx: f64, dy: f64) -> LineString<f64> {
+fn translate_ring(ring: &LineString<f64>, dx: f64, dy: f64) -> LineString<f64> {
     LineString::new(
         ring.0
             .iter()
@@ -482,7 +478,7 @@ pub(super) fn required_item_clearance(
     required_clearance(spacing) + left_simplification_tolerance + right_simplification_tolerance
 }
 
-pub(super) fn required_clearance(spacing: f64) -> f64 {
+fn required_clearance(spacing: f64) -> f64 {
     spacing + GEOMETRY_CLEARANCE_EPSILON
 }
 
@@ -501,7 +497,7 @@ pub(super) fn utilization(plate: &Plate, parts: &[PackablePart], printer: &Print
     plate_used_area(plate, parts) / (printer.bed.x * printer.bed.y)
 }
 
-pub(super) fn plate_used_area(plate: &Plate, parts: &[PackablePart]) -> f64 {
+fn plate_used_area(plate: &Plate, parts: &[PackablePart]) -> f64 {
     plate
         .placements
         .iter()

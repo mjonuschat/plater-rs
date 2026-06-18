@@ -157,14 +157,14 @@ pub fn write_placement_report(
     }
 }
 
-pub(super) struct PlateRows {
+struct PlateRows {
     plate_index: usize,
     output_path: Utf8PathBuf,
     plate_instance_count: usize,
     instances: Vec<InstanceRow>,
 }
 
-pub(super) struct InstanceRow {
+struct InstanceRow {
     display_name: String,
     source_path: String,
     instance_number: usize,
@@ -174,7 +174,7 @@ pub(super) struct InstanceRow {
     rotation_degrees: u16,
 }
 
-pub(super) fn instance_rows(set: &PlacementReportSuccessSet<'_>) -> Vec<PlateRows> {
+fn instance_rows(set: &PlacementReportSuccessSet<'_>) -> Vec<PlateRows> {
     let mut next_instance_number = 1;
     let mut per_part_counts = vec![0usize; set.parts.len()];
 
@@ -212,11 +212,11 @@ pub(super) fn instance_rows(set: &PlacementReportSuccessSet<'_>) -> Vec<PlateRow
         .collect()
 }
 
-pub(super) fn rendered_warnings(warnings: &[PackWarning]) -> Vec<String> {
+fn rendered_warnings(warnings: &[PackWarning]) -> Vec<String> {
     warnings.iter().map(pack_warning_text).collect()
 }
 
-pub(super) fn format_keep_out_zones(zones: &[KeepOutZone]) -> String {
+fn format_keep_out_zones(zones: &[KeepOutZone]) -> String {
     zones
         .iter()
         .map(|zone| {
@@ -246,14 +246,14 @@ fn part_source_path(part: &PackablePart) -> String {
     }
 }
 
-pub(super) fn slicer_name(slicer: Slicer) -> &'static str {
+fn slicer_name(slicer: Slicer) -> &'static str {
     match slicer {
         Slicer::PrusaSlicer => "prusaslicer",
         Slicer::OrcaSlicer => "orcaslicer",
     }
 }
 
-pub(super) fn layout_name(layout: Layout) -> &'static str {
+fn layout_name(layout: Layout) -> &'static str {
     match layout {
         Layout::PerPlate => "per-plate",
         Layout::Multi => "multi",

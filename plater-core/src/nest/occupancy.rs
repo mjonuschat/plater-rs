@@ -4,7 +4,7 @@ use geo::{
 
 use super::geometry::{Bed, IndexedPlacedShape, required_item_clearance};
 
-pub(super) const OCCUPANCY_GRID_CELL_SIZE: f64 = 1.0;
+const OCCUPANCY_GRID_CELL_SIZE: f64 = 1.0;
 pub(super) const OCCUPANCY_GRID_CANDIDATE_TOLERANCE: f64 = 0.0;
 
 #[derive(Debug, Clone)]
@@ -187,7 +187,7 @@ pub(super) struct CandidateStamp {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct StampCell {
+struct StampCell {
     col: usize,
     row: usize,
 }

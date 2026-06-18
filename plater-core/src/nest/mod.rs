@@ -21,8 +21,8 @@ use geometry::{
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NestResult {
-    pub plates: Vec<Plate>,
-    pub warnings: Vec<crate::PackWarning>,
+    pub(crate) plates: Vec<Plate>,
+    pub(crate) warnings: Vec<crate::PackWarning>,
 }
 
 /// Packs requested part instances onto deterministic one-or-more plates.

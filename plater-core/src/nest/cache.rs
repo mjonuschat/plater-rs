@@ -8,7 +8,7 @@ use super::{
 #[derive(Debug, Clone, Default)]
 pub(super) struct PlateCache {
     pub(super) indexed_placed: Vec<IndexedPlacedShape>,
-    pub(super) occupancy_grid: Option<OccupancyGridCache>,
+    occupancy_grid: Option<OccupancyGridCache>,
 }
 
 impl PlateCache {

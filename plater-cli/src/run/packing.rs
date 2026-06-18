@@ -64,7 +64,7 @@ pub(super) fn pack_discovered_sets(
     pack_discovered_sets_parallel(discovered, merged, concurrency, quiet)
 }
 
-pub(super) fn pack_discovered_sets_parallel(
+fn pack_discovered_sets_parallel(
     discovered: Vec<DiscoveredSet>,
     merged: &crate::config::ResolvedConfig,
     concurrency: usize,
@@ -123,7 +123,7 @@ pub(super) fn pack_discovered_sets_best_effort(
     pack_discovered_sets_best_effort_parallel(discovered, merged, concurrency, quiet)
 }
 
-pub(super) fn pack_discovered_sets_best_effort_parallel(
+fn pack_discovered_sets_best_effort_parallel(
     discovered: Vec<DiscoveredSet>,
     merged: &crate::config::ResolvedConfig,
     concurrency: usize,
@@ -164,7 +164,7 @@ pub(super) fn pack_discovered_sets_best_effort_parallel(
     outcomes
 }
 
-pub(super) fn pack_discovered_set_best_effort(
+fn pack_discovered_set_best_effort(
     merged: &crate::config::ResolvedConfig,
     discovered_set: DiscoveredSet,
     quiet: bool,
@@ -182,7 +182,7 @@ pub(super) fn pack_discovered_set_best_effort(
     }
 }
 
-pub(super) fn pack_one_set(
+fn pack_one_set(
     merged: &crate::config::ResolvedConfig,
     discovered_set: DiscoveredSet,
     quiet: bool,
@@ -265,7 +265,7 @@ pub(super) fn pack_one_set(
     })
 }
 
-pub(super) fn order_parallel_results<T>(mut results: Vec<(usize, Result<T>)>) -> Result<Vec<T>> {
+fn order_parallel_results<T>(mut results: Vec<(usize, Result<T>)>) -> Result<Vec<T>> {
     results.sort_by_key(|(index, _)| *index);
 
     let mut ordered = Vec::with_capacity(results.len());
