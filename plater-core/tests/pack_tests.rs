@@ -1,8 +1,8 @@
 mod fixtures;
 
 use plater_core::{
-    BedSize, ModelTransform, PackRequest, PartSource, PlacementRotationStep, PrinterProfile,
-    ResolvedPart, pack,
+    BedConstraints, BedMargins, BedSize, KeepOutZone, ModelTransform, PackRequest, PackWarning,
+    PartSource, PlacementRotationStep, PrinterProfile, ResolvedPart, pack,
 };
 use tempfile::tempdir;
 
@@ -155,4 +155,44 @@ fn non_cardinal_model_rotation_is_deterministic_across_pack_runs() {
         second.parts[0].footprint.canonical_fingerprint
     );
     assert_eq!(first.parts[0].mesh, second.parts[0].mesh);
+}
+
+#[test]
+fn central_keep_out_skips_centering_with_warning() {
+    let temp = tempdir().unwrap();
+    let path = fixtures::utf8_path(&temp.path().join("square.stl"));
+    fixtures::write_ascii_square_stl(&path, 10.0);
+    let request = PackRequest {
+        set_name: "keepout".to_owned(),
+        printer: PrinterProfile {
+            name: "mk4".to_owned(),
+            bed: BedSize { x: 60.0, y: 60.0 },
+            constraints: BedConstraints {
+                margins: BedMargins::default(),
+                keep_out_zones: vec![KeepOutZone {
+                    left: 20.0,
+                    bottom: 20.0,
+                    right: 40.0,
+                    top: 40.0,
+                }],
+            },
+        },
+        spacing: 0.0,
+        rotation_step: PlacementRotationStep::None,
+        parts: vec![ResolvedPart {
+            display_name: "square".to_owned(),
+            source: PartSource::Path(path),
+            quantity: 1,
+            transform: ModelTransform::default(),
+        }],
+    };
+
+    let result = pack(request).unwrap();
+
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| { matches!(warning, PackWarning::CenteringSkipped { plate: 1 }) })
+    );
 }

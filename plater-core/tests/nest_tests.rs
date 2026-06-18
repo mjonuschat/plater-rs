@@ -1,7 +1,7 @@
 use geo::{Coord, LineString, MultiPolygon, Polygon};
 use plater_core::{
-    BedConstraints, BedMargins, BedSize, Footprint, Mesh, ModelTransform, PackError, PackablePart,
-    PartSource, PlacementRotationStep, PrinterProfile, nest_parts,
+    BedConstraints, BedMargins, BedSize, Footprint, KeepOutZone, Mesh, ModelTransform, PackError,
+    PackablePart, PartSource, PlacementRotationStep, PrinterProfile, nest_parts,
 };
 
 fn rect_poly(x: f64, y: f64, width: f64, height: f64) -> Polygon<f64> {
@@ -347,6 +347,78 @@ fn invalid_printer_constraints_are_reported_before_packing() {
         PackError::InvalidPrinterConstraints { printer, message }
             if printer == "test" && message.contains("margins leave no usable rectangle")
     ));
+}
+
+#[test]
+fn keep_out_zone_rejects_part_when_no_space_remains() {
+    let parts = vec![rect_part("part", 10.0, 10.0)];
+    let printer = constrained_printer(
+        30.0,
+        30.0,
+        BedConstraints {
+            margins: BedMargins::default(),
+            keep_out_zones: vec![KeepOutZone {
+                left: 0.0,
+                bottom: 0.0,
+                right: 19.999,
+                top: 30.0,
+            }],
+        },
+    );
+
+    let error = nest_parts(&printer, 0.0, PlacementRotationStep::None, &parts, &[0]).unwrap_err();
+
+    assert!(matches!(error, PackError::PartDoesNotFit { .. }));
+}
+
+#[test]
+fn keep_out_zone_allows_placement_in_remaining_area() {
+    let parts = vec![rect_part("part", 10.0, 10.0)];
+    let printer = constrained_printer(
+        40.0,
+        40.0,
+        BedConstraints {
+            margins: BedMargins::default(),
+            keep_out_zones: vec![KeepOutZone {
+                left: 0.0,
+                bottom: 0.0,
+                right: 20.0,
+                top: 40.0,
+            }],
+        },
+    );
+
+    let plates = nest_parts(&printer, 0.0, PlacementRotationStep::None, &parts, &[0]).unwrap();
+
+    assert_eq!(plates.len(), 1);
+    assert!(plates[0].placements[0].x > 20.0);
+}
+
+#[test]
+fn keep_out_edges_seed_candidate_positions() {
+    let parts = vec![rect_part("part", 8.0, 8.0)];
+    let printer = constrained_printer(
+        40.0,
+        40.0,
+        BedConstraints {
+            margins: BedMargins::all(2.0),
+            keep_out_zones: vec![KeepOutZone {
+                left: 2.0,
+                bottom: 0.0,
+                right: 28.0,
+                top: 28.0,
+            }],
+        },
+    );
+
+    let plates = nest_parts(&printer, 0.0, PlacementRotationStep::None, &parts, &[0]).unwrap();
+
+    assert_eq!(plates.len(), 1);
+    let placement = plates[0].placements[0];
+    assert!(
+        placement.x > 28.0 || placement.y > 28.0,
+        "expected placement around keep-out edge, got {placement:?}"
+    );
 }
 
 #[test]

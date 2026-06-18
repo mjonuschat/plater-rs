@@ -107,6 +107,7 @@ impl PlateCache {
         bed: &Bed,
         spacing: f64,
         candidate_tolerance: f64,
+        static_forbidden: &[IndexedPlacedShape],
     ) -> usize {
         let spacing_bits = spacing.to_bits();
         let candidate_tolerance_bits = candidate_tolerance.to_bits();
@@ -117,12 +118,10 @@ impl PlateCache {
             return index;
         }
 
-        let grid = OccupancyGridCache::from_placed(
-            bed,
-            spacing,
-            candidate_tolerance,
-            &self.indexed_placed,
-        );
+        let mut all_forbidden = static_forbidden.to_vec();
+        all_forbidden.extend_from_slice(&self.indexed_placed);
+        let grid =
+            OccupancyGridCache::from_placed(bed, spacing, candidate_tolerance, &all_forbidden);
         self.occupancy_grids.push(grid);
         self.occupancy_grids.len() - 1
     }
@@ -568,11 +567,16 @@ fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Placement> {
 
     let candidate_shape = &parts[part_index].footprint.occupied;
     let candidate_tolerance = parts[part_index].footprint.simplification_tolerance;
-    let occupancy_grid_index = options
-        .occupancy_grid
-        .then(|| plate_cache.ensure_occupancy_grid(bed, spacing, candidate_tolerance));
-    let indexed_placed = &plate_cache.indexed_placed;
+    let static_forbidden = indexed_keep_out_shapes(bed);
+    let occupancy_grid_index = options.occupancy_grid.then(|| {
+        plate_cache.ensure_occupancy_grid(bed, spacing, candidate_tolerance, &static_forbidden)
+    });
+    let mut indexed_forbidden = static_forbidden;
+    indexed_forbidden.extend_from_slice(&plate_cache.indexed_placed);
+    let indexed_placed = &indexed_forbidden;
     let occupancy_grid = occupancy_grid_index.map(|index| &plate_cache.occupancy_grids[index]);
+    let mut anchor_shapes = keep_out_placed_shapes(bed);
+    anchor_shapes.extend(placed_shapes.iter().cloned());
     let mut best: Option<(Placement, Rect<f64>)> = None;
 
     for angle_degrees in rotation_step.angles() {
@@ -586,7 +590,7 @@ fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Placement> {
         let candidates = generate_candidates(
             bed,
             spacing,
-            &placed_shapes,
+            &anchor_shapes,
             candidate_shape,
             candidate_tolerance,
             angle_degrees,
@@ -669,6 +673,70 @@ fn placed_shapes(plate: &Plate, parts: &[PackablePart]) -> Vec<PlacedShape> {
             simplification_tolerance: parts[placement.part_index]
                 .footprint
                 .simplification_tolerance,
+        })
+        .collect()
+}
+
+fn keep_out_polygon(zone: KeepOutZone) -> Polygon<f64> {
+    Polygon::new(
+        LineString::new(vec![
+            Coord {
+                x: zone.left,
+                y: zone.bottom,
+            },
+            Coord {
+                x: zone.right,
+                y: zone.bottom,
+            },
+            Coord {
+                x: zone.right,
+                y: zone.top,
+            },
+            Coord {
+                x: zone.left,
+                y: zone.top,
+            },
+            Coord {
+                x: zone.left,
+                y: zone.bottom,
+            },
+        ]),
+        vec![],
+    )
+}
+
+fn keep_out_shape(zone: KeepOutZone) -> MultiPolygon<f64> {
+    MultiPolygon(vec![keep_out_polygon(zone)])
+}
+
+fn indexed_keep_out_shapes(bed: &Bed) -> Vec<IndexedPlacedShape> {
+    bed.keep_out_zones
+        .iter()
+        .filter_map(|zone| {
+            let footprint = keep_out_shape(*zone);
+            let bounds = footprint.bounding_rect()?;
+            Some(IndexedPlacedShape {
+                footprint,
+                bounds,
+                aabb_is_exact: true,
+                simplification_tolerance: 0.0,
+            })
+        })
+        .collect()
+}
+
+fn keep_out_placed_shapes(bed: &Bed) -> Vec<PlacedShape> {
+    bed.keep_out_zones
+        .iter()
+        .map(|zone| PlacedShape {
+            footprint: keep_out_shape(*zone),
+            placement: Placement {
+                part_index: 0,
+                x: zone.left,
+                y: zone.bottom,
+                rotation_degrees: 0,
+            },
+            simplification_tolerance: 0.0,
         })
         .collect()
 }
@@ -1050,6 +1118,26 @@ fn validate_plate_layout(
         shapes.push((placement.part_index, shape));
     }
 
+    let keep_outs = indexed_keep_out_shapes(bed);
+    for (part_index, shape) in &shapes {
+        let Some(candidate_bounds) = shape.bounding_rect() else {
+            validation.bounds = true;
+            continue;
+        };
+        for keep_out in &keep_outs {
+            let clearance = required_item_clearance(
+                spacing,
+                parts[*part_index].footprint.simplification_tolerance,
+                keep_out.simplification_tolerance,
+            );
+            if !aabb_clear(candidate_bounds, keep_out.bounds, clearance)
+                && !clear_of(shape, &keep_out.footprint, clearance)
+            {
+                validation.keep_out = true;
+            }
+        }
+    }
+
     for left_index in 0..shapes.len() {
         for right_index in (left_index + 1)..shapes.len() {
             let (left_part_index, left_shape) = &shapes[left_index];
@@ -1245,9 +1333,6 @@ fn plate_has_area_capacity(
     part_index: usize,
     bed: &Bed,
 ) -> bool {
-    if !bed.keep_out_zones.is_empty() {
-        return true;
-    }
     let used = plate_used_area(plate, parts);
     let next = parts[part_index].footprint.area;
     used + next <= bed.usable.area() + AREA_CAPACITY_EPSILON
@@ -1282,6 +1367,26 @@ mod tests {
             },
             keep_out_zones: vec![],
         }
+    }
+
+    #[test]
+    fn keep_out_anchor_shapes_use_full_bed_coordinates() {
+        let mut bed = test_bed(60.0, 60.0);
+        bed.keep_out_zones = vec![KeepOutZone {
+            left: 20.0,
+            bottom: 15.0,
+            right: 30.0,
+            top: 25.0,
+        }];
+
+        let anchor_shapes = keep_out_placed_shapes(&bed);
+        let transformed = transform(&anchor_shapes[0].footprint, anchor_shapes[0].placement);
+        let bounds = transformed.bounding_rect().unwrap();
+
+        assert!(approx_eq(bounds.min().x, 20.0));
+        assert!(approx_eq(bounds.min().y, 15.0));
+        assert!(approx_eq(bounds.max().x, 30.0));
+        assert!(approx_eq(bounds.max().y, 25.0));
     }
 
     #[test]
