@@ -11,6 +11,7 @@ The current release scope is intentionally small:
 - parse terminal `_xN`, `_rN`, and `_sN` filename directives
 - apply set-level model rotation and uniform scale defaults before packing
 - use an internal `default` 300 mm x 300 mm printer when a set omits `printer`
+- support rectangular beds and circular beds with square bounding dimensions
 - pack repeated instances onto deterministic plates
 - write one multi-bed 3MF project per configured set by default
 - optionally write one compatibility 3MF file per packed plate
@@ -55,6 +56,24 @@ source = { type = "directories", directories = ["./input/brackets"] }
 include = []
 exclude = ["draft"]
 ```
+
+Printer profiles can use rectangular beds, or circular beds expressed as a
+diameter:
+
+```toml
+[printers.lele]
+bed = { x = 300, y = 300 }
+
+[printers.delta]
+bed = { shape = "circle", diameter = 220 }
+margin = 5
+```
+
+`bed = { x = ..., y = ... }` is the shorthand rectangular form. The explicit
+rectangular form is `bed = { shape = "rectangle", x = ..., y = ... }`.
+Circular beds use the square bounding dimensions `{ diameter, diameter }` for
+output and reports, but placement keeps parts inside a conservative inscribed
+circle. Circular beds support scalar `margin`; asymmetric margins are rejected.
 
 Printer profiles can reserve unavailable bed area with margins and rectangular
 keep-outs:
