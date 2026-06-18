@@ -183,6 +183,36 @@ fn writes_component_based_3mf_zip() {
 }
 
 #[test]
+fn writer_deduplicates_shared_mesh_vertices() {
+    let temp = tempdir().unwrap();
+    let path = camino::Utf8PathBuf::from_path_buf(temp.path().join("plate_001.3mf")).unwrap();
+    let parts = vec![PackablePart {
+        display_name: "shared".to_owned(),
+        source: PartSource::Path("shared.stl".into()),
+        transform: ModelTransform::default(),
+        mesh: mesh_with_xy_bounds(0.0, 0.0, 10.0, 10.0),
+        footprint: footprint(0.0, 0.0, 10.0, 10.0),
+    }];
+    let plate = Plate {
+        index: 1,
+        placements: vec![Placement {
+            part_index: 0,
+            x: 5.0,
+            y: 6.0,
+            rotation_degrees: 0,
+        }],
+        utilization: 0.1,
+    };
+
+    write_single_plate_3mf(&path, &parts, &plate).unwrap();
+
+    let model = read_zip_entry(&path, "3D/3dmodel.model");
+    assert_eq!(model.matches("<vertex ").count(), 4);
+    assert!(model.contains("<triangle v1=\"0\" v2=\"1\" v3=\"2\"/>"));
+    assert!(model.contains("<triangle v1=\"0\" v2=\"2\" v3=\"3\"/>"));
+}
+
+#[test]
 fn writes_prusa_style_multibed_3mf_zip() {
     let temp = tempdir().unwrap();
     let path = camino::Utf8PathBuf::from_path_buf(temp.path().join("brackets.3mf")).unwrap();

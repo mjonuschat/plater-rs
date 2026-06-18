@@ -6,7 +6,7 @@ use camino::Utf8Path;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::{BedSize, PackError, PackablePart, Placement, Plate};
+use crate::{BedSize, PackError, PackablePart, Placement, Plate, Point3};
 
 /// Writes one physical plate as a 3MF archive.
 pub fn write_single_plate_3mf(
@@ -500,6 +500,8 @@ fn build_prusa_print_config(path: &Utf8Path, bed: BedSize) -> Result<String, Pac
 }
 
 fn write_mesh_object(model: &mut String, object_id: usize, part: &PackablePart) {
+    let mesh_indices = indexed_mesh_vertices(part);
+
     model.push_str(&format!(
         "    <object id=\"{}\" type=\"model\" name=\"{}\">\n",
         object_id,
@@ -507,30 +509,71 @@ fn write_mesh_object(model: &mut String, object_id: usize, part: &PackablePart) 
     ));
     model.push_str("      <mesh>\n");
     model.push_str("        <vertices>\n");
-    for triangle in &part.mesh.triangles {
-        for vertex in triangle.vertices {
-            model.push_str(&format!(
-                "          <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>\n",
-                format_number(f64::from(vertex.x)),
-                format_number(f64::from(vertex.y)),
-                format_number(f64::from(vertex.z))
-            ));
-        }
+    for vertex in &mesh_indices.vertices {
+        model.push_str(&format!(
+            "          <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>\n",
+            format_number(f64::from(vertex.x)),
+            format_number(f64::from(vertex.y)),
+            format_number(f64::from(vertex.z))
+        ));
     }
     model.push_str("        </vertices>\n");
     model.push_str("        <triangles>\n");
-    for index in 0..part.mesh.triangles.len() {
-        let base = index * 3;
+    for [v1, v2, v3] in mesh_indices.triangles {
         model.push_str(&format!(
             "          <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>\n",
-            base,
-            base + 1,
-            base + 2
+            v1, v2, v3
         ));
     }
     model.push_str("        </triangles>\n");
     model.push_str("      </mesh>\n");
     model.push_str("    </object>\n");
+}
+
+struct IndexedMesh {
+    vertices: Vec<Point3>,
+    triangles: Vec<[usize; 3]>,
+}
+
+fn indexed_mesh_vertices(part: &PackablePart) -> IndexedMesh {
+    let mut index_by_vertex = BTreeMap::new();
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::with_capacity(part.mesh.triangles.len());
+
+    for triangle in &part.mesh.triangles {
+        let mut triangle_indices = [0usize; 3];
+        for (slot, vertex) in triangle.vertices.into_iter().enumerate() {
+            let key = vertex_key(vertex);
+            let index = *index_by_vertex.entry(key).or_insert_with(|| {
+                let index = vertices.len();
+                vertices.push(vertex);
+                index
+            });
+            triangle_indices[slot] = index;
+        }
+        triangles.push(triangle_indices);
+    }
+
+    IndexedMesh {
+        vertices,
+        triangles,
+    }
+}
+
+fn vertex_key(vertex: Point3) -> (u32, u32, u32) {
+    (
+        normalized_f32_bits(vertex.x),
+        normalized_f32_bits(vertex.y),
+        normalized_f32_bits(vertex.z),
+    )
+}
+
+fn normalized_f32_bits(value: f32) -> u32 {
+    if value == 0.0 {
+        0.0f32.to_bits()
+    } else {
+        value.to_bits()
+    }
 }
 
 fn component_transform(
