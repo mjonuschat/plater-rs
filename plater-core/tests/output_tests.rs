@@ -392,6 +392,7 @@ fn writer_outputs_baked_model_transform_and_keeps_placement_transform_cardinal()
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 25.0, y: 25.0 },
+            constraints: Default::default(),
         },
         spacing: 0.0,
         rotation_step: PlacementRotationStep::None,

@@ -16,8 +16,9 @@ pub use footprint::{
 };
 pub use input::load_stl_mesh;
 pub use model::{
-    BedSize, Footprint, Mesh, ModelTransform, PackRequest, PackResult, PackablePart, PartSource,
-    Placement, PlacementRotationStep, Plate, Point3, PrinterProfile, ResolvedPart, Triangle,
+    BedConstraints, BedMargins, BedSize, Footprint, KeepOutZone, Mesh, ModelTransform, PackRequest,
+    PackResult, PackablePart, PartSource, Placement, PlacementRotationStep, Plate, Point3,
+    PrinterProfile, ResolvedPart, Triangle, UsableRect,
 };
 pub use nest::{nest_parts, nest_parts_with_progress};
 pub use output::{write_multibed_3mf, write_plate_3mf};

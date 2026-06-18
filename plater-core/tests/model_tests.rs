@@ -1,7 +1,7 @@
 use geo::MultiPolygon;
 use plater_core::{
-    BedSize, Footprint, ModelTransform, PackRequest, PartSource, PlacementRotationStep,
-    PrinterProfile, ResolvedPart,
+    BedConstraints, BedMargins, BedSize, Footprint, KeepOutZone, ModelTransform, PackRequest,
+    PartSource, PlacementRotationStep, PrinterProfile, ResolvedPart, UsableRect,
 };
 
 #[test]
@@ -19,26 +19,111 @@ fn rotation_step_uses_v0_1_allowlist() {
 }
 
 #[test]
-fn printer_inner_bed_applies_spacing_on_all_edges() {
+fn printer_usable_rect_applies_margins() {
     let printer = PrinterProfile {
         name: "mk4".to_owned(),
         bed: BedSize { x: 250.0, y: 210.0 },
+        constraints: BedConstraints {
+            margins: BedMargins {
+                top: 8.0,
+                right: 10.0,
+                bottom: 12.0,
+                left: 14.0,
+            },
+            keep_out_zones: vec![],
+        },
     };
 
-    assert_eq!(printer.inner_bed(2.0), Some(BedSize { x: 246.0, y: 206.0 }));
-    assert_eq!(printer.inner_bed(130.0), None);
+    assert_eq!(
+        printer.usable_rect().unwrap(),
+        UsableRect {
+            left: 14.0,
+            bottom: 12.0,
+            right: 240.0,
+            top: 202.0,
+        }
+    );
 }
 
 #[test]
-fn printer_inner_bed_rejects_invalid_spacing() {
+fn default_constraints_leave_full_bed_usable() {
     let printer = PrinterProfile {
-        name: "mk4".to_owned(),
-        bed: BedSize { x: 250.0, y: 210.0 },
+        name: "default".to_owned(),
+        bed: BedSize { x: 300.0, y: 300.0 },
+        constraints: BedConstraints::default(),
     };
 
-    assert_eq!(printer.inner_bed(-1.0), None);
-    assert_eq!(printer.inner_bed(f64::NAN), None);
-    assert_eq!(printer.inner_bed(f64::INFINITY), None);
+    assert_eq!(
+        printer.usable_rect().unwrap(),
+        UsableRect {
+            left: 0.0,
+            bottom: 0.0,
+            right: 300.0,
+            top: 300.0,
+        }
+    );
+}
+
+#[test]
+fn invalid_constraints_report_specific_message() {
+    let printer = PrinterProfile {
+        name: "bad".to_owned(),
+        bed: BedSize { x: 100.0, y: 100.0 },
+        constraints: BedConstraints {
+            margins: BedMargins {
+                top: 60.0,
+                right: 0.0,
+                bottom: 60.0,
+                left: 0.0,
+            },
+            keep_out_zones: vec![],
+        },
+    };
+
+    let error = printer
+        .validate_constraints()
+        .expect_err("margins should leave no usable area");
+    assert!(error.contains("margins leave no usable rectangle"));
+}
+
+#[test]
+fn usable_rect_rejects_negative_margins_directly() {
+    let printer = PrinterProfile {
+        name: "bad".to_owned(),
+        bed: BedSize { x: 100.0, y: 100.0 },
+        constraints: BedConstraints {
+            margins: BedMargins {
+                top: -1.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            },
+            keep_out_zones: vec![],
+        },
+    };
+
+    let error = printer.usable_rect().unwrap_err();
+    assert!(error.contains("margin top must be finite and non-negative"));
+}
+
+#[test]
+fn keep_out_zone_must_be_inside_full_bed() {
+    let printer = PrinterProfile {
+        name: "bad-zone".to_owned(),
+        bed: BedSize { x: 100.0, y: 100.0 },
+        constraints: BedConstraints {
+            margins: BedMargins::default(),
+            keep_out_zones: vec![KeepOutZone {
+                left: 90.0,
+                bottom: 10.0,
+                right: 110.0,
+                top: 20.0,
+            }],
+        },
+    };
+
+    let error = printer.validate_constraints().unwrap_err();
+    assert!(error.contains("keep-out zone is outside the bed"));
 }
 
 #[test]
@@ -61,6 +146,7 @@ fn pack_request_keeps_resolved_model_separate_from_cli_config() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 250.0, y: 210.0 },
+            constraints: BedConstraints::default(),
         },
         spacing: 2.0,
         rotation_step: PlacementRotationStep::Ninety,

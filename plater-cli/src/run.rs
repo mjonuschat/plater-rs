@@ -323,6 +323,7 @@ fn pack_one_set(
         printer: PrinterProfile {
             name: set.printer.clone(),
             bed: printer_bed,
+            constraints: Default::default(),
         },
         spacing: merged.defaults.spacing,
         rotation_step: merged.defaults.placement_rotation_step_degrees.into(),

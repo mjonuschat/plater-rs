@@ -21,6 +21,7 @@ fn pack_with_progress_reports_preparation_and_packing() {
             printer: PrinterProfile {
                 name: "mk4".to_owned(),
                 bed: BedSize { x: 25.0, y: 15.0 },
+                constraints: Default::default(),
             },
             spacing: 0.0,
             rotation_step: PlacementRotationStep::Ninety,

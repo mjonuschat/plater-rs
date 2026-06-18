@@ -556,6 +556,7 @@ mod writer_tests {
             printer: PrinterProfile {
                 name: "mk4".to_owned(),
                 bed: BedSize { x: 50.0, y: 50.0 },
+                constraints: Default::default(),
             },
             spacing: 2.0,
             rotation_step: PlacementRotationStep::Ninety,

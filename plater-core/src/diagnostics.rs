@@ -6,6 +6,8 @@ use thiserror::Error;
 pub enum PackWarning {
     /// A part produced more than one disconnected XY footprint island.
     MultiIslandFootprint { part: String },
+    /// Centering was skipped because a keep-out zone blocks the centered target.
+    CenteringSkipped { plate: usize },
     /// Packing produced enough plates to deserve explicit user attention.
     HighPlateCount { plates: usize },
     /// A plate's occupied area is low relative to its printable area.
@@ -17,6 +19,9 @@ pub enum PackWarning {
 /// Fatal errors produced by reusable packing code.
 #[derive(Debug, Error)]
 pub enum PackError {
+    /// Printer bed constraints are invalid.
+    #[error("invalid printer constraints for {printer}: {message}")]
+    InvalidPrinterConstraints { printer: String, message: String },
     /// An STL file could not be parsed or read as mesh data.
     #[error("STL file cannot be loaded: {path}: {message}")]
     StlLoad { path: Utf8PathBuf, message: String },

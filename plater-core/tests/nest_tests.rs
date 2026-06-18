@@ -111,6 +111,7 @@ fn printer(width: f64, height: f64) -> PrinterProfile {
             x: width,
             y: height,
         },
+        constraints: Default::default(),
     }
 }
 

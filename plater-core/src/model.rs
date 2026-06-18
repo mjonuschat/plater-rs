@@ -12,27 +12,200 @@ pub struct BedSize {
     pub y: f64,
 }
 
-/// Named printer profile with its printable bed dimensions.
+/// Axis-aligned rectangle in printer-bed coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UsableRect {
+    /// Minimum X coordinate.
+    pub left: f64,
+    /// Minimum Y coordinate.
+    pub bottom: f64,
+    /// Maximum X coordinate.
+    pub right: f64,
+    /// Maximum Y coordinate.
+    pub top: f64,
+}
+
+impl UsableRect {
+    /// Width of this rectangle in millimeters.
+    pub fn width(self) -> f64 {
+        self.right - self.left
+    }
+
+    /// Height of this rectangle in millimeters.
+    pub fn height(self) -> f64 {
+        self.top - self.bottom
+    }
+
+    /// X coordinate of this rectangle's center.
+    pub fn center_x(self) -> f64 {
+        (self.left + self.right) / 2.0
+    }
+
+    /// Y coordinate of this rectangle's center.
+    pub fn center_y(self) -> f64 {
+        (self.bottom + self.top) / 2.0
+    }
+
+    /// Area in square millimeters.
+    pub fn area(self) -> f64 {
+        self.width() * self.height()
+    }
+}
+
+/// Printer bed margins in millimeters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BedMargins {
+    /// Top/back margin.
+    pub top: f64,
+    /// Right margin.
+    pub right: f64,
+    /// Bottom/front margin.
+    pub bottom: f64,
+    /// Left margin.
+    pub left: f64,
+}
+
+impl Default for BedMargins {
+    fn default() -> Self {
+        Self {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }
+    }
+}
+
+impl BedMargins {
+    /// Builds equal margins on all four sides.
+    pub fn all(value: f64) -> Self {
+        Self {
+            top: value,
+            right: value,
+            bottom: value,
+            left: value,
+        }
+    }
+}
+
+/// Axis-aligned unavailable bed area in millimeters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KeepOutZone {
+    /// Minimum X coordinate.
+    pub left: f64,
+    /// Minimum Y coordinate.
+    pub bottom: f64,
+    /// Maximum X coordinate.
+    pub right: f64,
+    /// Maximum Y coordinate.
+    pub top: f64,
+}
+
+impl KeepOutZone {
+    /// Width in millimeters.
+    pub fn width(self) -> f64 {
+        self.right - self.left
+    }
+
+    /// Height in millimeters.
+    pub fn height(self) -> f64 {
+        self.top - self.bottom
+    }
+
+    /// Area in square millimeters.
+    pub fn area(self) -> f64 {
+        self.width() * self.height()
+    }
+}
+
+/// Resolved physical bed constraints for one printer profile.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BedConstraints {
+    /// Margin inset applied before placement.
+    pub margins: BedMargins,
+    /// Rectangular unavailable areas in full bed coordinates.
+    pub keep_out_zones: Vec<KeepOutZone>,
+}
+
+/// Named printer profile with its printable bed dimensions and bed constraints.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrinterProfile {
     /// User-facing printer profile name.
     pub name: String,
     /// Full printable bed size before applying per-job spacing margins.
     pub bed: BedSize,
+    /// Resolved physical bed constraints for this printer.
+    pub constraints: BedConstraints,
 }
 
 impl PrinterProfile {
-    /// Returns the bed remaining after applying `spacing` as an edge margin on all sides.
-    ///
-    /// `spacing` is measured in millimeters. Negative or non-finite spacing is rejected.
-    pub fn inner_bed(&self, spacing: f64) -> Option<BedSize> {
-        if !spacing.is_finite() || spacing < 0.0 {
-            return None;
+    /// Returns the margin-inset usable rectangle for this printer.
+    pub fn usable_rect(&self) -> Result<UsableRect, String> {
+        if !self.bed.x.is_finite()
+            || !self.bed.y.is_finite()
+            || self.bed.x <= 0.0
+            || self.bed.y <= 0.0
+        {
+            return Err("bed dimensions must be finite and greater than zero".to_owned());
+        }
+        let margins = self.constraints.margins;
+        for (name, value) in [
+            ("top", margins.top),
+            ("right", margins.right),
+            ("bottom", margins.bottom),
+            ("left", margins.left),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(format!("margin {name} must be finite and non-negative"));
+            }
+        }
+        let rect = UsableRect {
+            left: margins.left,
+            bottom: margins.bottom,
+            right: self.bed.x - margins.right,
+            top: self.bed.y - margins.top,
+        };
+        if !rect.left.is_finite()
+            || !rect.bottom.is_finite()
+            || !rect.right.is_finite()
+            || !rect.top.is_finite()
+            || rect.left < 0.0
+            || rect.bottom < 0.0
+            || rect.width() <= 0.0
+            || rect.height() <= 0.0
+        {
+            return Err("margins leave no usable rectangle".to_owned());
+        }
+        Ok(rect)
+    }
+
+    /// Validates bed dimensions, margins, and keep-out zones.
+    pub fn validate_constraints(&self) -> Result<UsableRect, String> {
+        let usable = self.usable_rect()?;
+        for zone in &self.constraints.keep_out_zones {
+            for (name, value) in [
+                ("left", zone.left),
+                ("bottom", zone.bottom),
+                ("right", zone.right),
+                ("top", zone.top),
+            ] {
+                if !value.is_finite() {
+                    return Err(format!("keep-out zone {name} must be finite"));
+                }
+            }
+            if zone.left >= zone.right || zone.bottom >= zone.top {
+                return Err("keep-out zone must have left < right and bottom < top".to_owned());
+            }
+            if zone.left < 0.0
+                || zone.bottom < 0.0
+                || zone.right > self.bed.x
+                || zone.top > self.bed.y
+            {
+                return Err("keep-out zone is outside the bed".to_owned());
+            }
         }
 
-        let x = self.bed.x - spacing * 2.0;
-        let y = self.bed.y - spacing * 2.0;
-        (x > 0.0 && y > 0.0).then_some(BedSize { x, y })
+        Ok(usable)
     }
 }
 

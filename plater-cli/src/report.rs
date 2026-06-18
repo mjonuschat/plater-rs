@@ -47,6 +47,9 @@ pub(crate) fn pack_warning_text(warning: &PackWarning) -> String {
         PackWarning::MultiIslandFootprint { part } => {
             format!("{part} has a disconnected multi-island footprint")
         }
+        PackWarning::CenteringSkipped { plate } => format!(
+            "plate {plate} centering was skipped because a keep-out zone blocks the centered position"
+        ),
         PackWarning::HighPlateCount { plates } => {
             format!("packing produced a high plate count: {plates} plates")
         }

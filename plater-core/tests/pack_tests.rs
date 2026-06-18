@@ -17,6 +17,7 @@ fn pack_loads_extracts_expands_and_nests() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 25.0, y: 15.0 },
+            constraints: Default::default(),
         },
         spacing: 0.0,
         rotation_step: PlacementRotationStep::Ninety,
@@ -46,6 +47,7 @@ fn pack_returns_stable_results_across_runs() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 25.0, y: 15.0 },
+            constraints: Default::default(),
         },
         spacing: 0.0,
         rotation_step: PlacementRotationStep::Ninety,
@@ -80,6 +82,7 @@ fn pack_bakes_model_transform_before_footprint_extraction() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 20.0, y: 20.0 },
+            constraints: Default::default(),
         },
         spacing: 0.0,
         rotation_step: PlacementRotationStep::None,
@@ -128,6 +131,7 @@ fn non_cardinal_model_rotation_is_deterministic_across_pack_runs() {
         printer: PrinterProfile {
             name: "mk4".to_owned(),
             bed: BedSize { x: 40.0, y: 40.0 },
+            constraints: Default::default(),
         },
         spacing: 0.0,
         rotation_step: PlacementRotationStep::Ninety,
