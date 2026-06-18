@@ -19,7 +19,8 @@ The current release scope is intentionally small:
   outputs with `--clean-output`
 - bound total packing worker threads with `--threads`
 - pack independent sets concurrently with `--concurrency`
-- optionally write JSON or CSV placement reports for successful full runs
+- optionally write JSON or CSV placement reports for full runs
+- optionally continue across set failures with `--keep-going`
 - print the compiled version with `plater-rs --version`
 
 PrusaSlicer is the primary compatibility target. OrcaSlicer is the secondary
@@ -125,18 +126,24 @@ manifest is already an explicit list.
 Run:
 
 ```sh
+plater-rs
 plater-rs prints.toml
-plater-rs prints.toml --dry-run
+plater-rs -n
+plater-rs prints.toml -n
 plater-rs prints.toml --set brackets
-plater-rs prints.toml --output-dir output
+plater-rs prints.toml -S brackets
+plater-rs prints.toml -o output
 plater-rs prints.toml --layout per-plate
 plater-rs prints.toml --slicer prusaslicer --layout multi
-plater-rs prints.toml --overwrite
+plater-rs prints.toml -o output --overwrite
 plater-rs prints.toml --set brackets --clean-output
-plater-rs prints.toml --threads 4
-plater-rs prints.toml --concurrency 2
+plater-rs prints.toml -t 4
+plater-rs prints.toml -j 2
+plater-rs prints.toml -q
 plater-rs prints.toml --placement-report
-plater-rs prints.toml --placement-report=placements.csv --placement-report-format csv
+plater-rs prints.toml --placement-report placements.csv
+plater-rs prints.toml --keep-going --placement-report failures.json
+plater-rs completions zsh > ~/.zfunc/_plater-rs
 plater-rs --version
 ```
 
@@ -181,14 +188,24 @@ Execution and reports:
 - `--concurrency N` controls how many independent sets may be packed at once.
   The default is `2`; `--concurrency 1` keeps set packing sequential.
 - Parallel placement remains deterministic across worker counts.
-- `--placement-report` writes `report.json` or `report.csv` under `output_dir`.
-- `--placement-report=<filename>` writes that plain filename under `output_dir`.
-  Paths are rejected.
-- `--placement-report-format json|csv` defaults to `json` and controls the file
-  contents; no extension guessing is performed.
+- `-q, --quiet` suppresses progress lines but still prints errors.
+- `--keep-going` writes successful sets and reports failed sets at the end; the
+  command exits nonzero if any set fails.
+- `--placement-report` writes `report.json` under `output_dir`.
+- `--placement-report <filename>` writes that plain filename under `output_dir`.
+  Paths are rejected. The format is inferred from `.json` or `.csv`.
+- `--placement-report NAME` treats the next token as the report filename. Put
+  `PROJECT_CONFIG` before flags when passing it positionally, or use
+  `--placement-report=NAME` when in doubt.
+- With `--keep-going`, JSON placement reports include failed sets with
+  structured error details. CSV placement reports remain success-only instance
+  tables.
 - Reports are only available for full runs, not `--dry-run`.
 - Existing report files are hard errors unless `--overwrite` is set.
 - `--clean-output` does not remove placement reports.
+
+If `PROJECT_CONFIG` is omitted, plater-rs looks for exactly one of
+`plater.toml` or `prints.toml` in the current directory.
 
 Filename directives are lowercase terminal suffix tokens:
 
