@@ -1143,28 +1143,24 @@ fn center_plates(
         if plate.placements.is_empty() {
             continue;
         }
-        validate_plate_layout(plate, parts, bed, spacing).map_err(|violation| {
-            PackError::InvalidPrinterConstraints {
-                printer: printer_name.to_owned(),
-                message: format!(
-                    "packed plate {} is invalid before centering: {violation:?}",
-                    plate.index
-                ),
-            }
-        })?;
+        debug_assert!(
+            validate_plate_layout(plate, parts, bed, spacing).is_ok(),
+            "packed plate {} is invalid before centering",
+            plate.index
+        );
 
         let Some(bounds) = plate_bounds(plate, parts) else {
             continue;
         };
-        let dx = bed.usable.center_x() - (bounds.min().x + bounds.max().x) / 2.0;
-        let dy = bed.usable.center_y() - (bounds.min().y + bounds.max().y) / 2.0;
+        let dx = quantize(bed.usable.center_x() - (bounds.min().x + bounds.max().x) / 2.0);
+        let dy = quantize(bed.usable.center_y() - (bounds.min().y + bounds.max().y) / 2.0);
         let mut centered = plate.clone();
         for placement in &mut centered.placements {
-            placement.x = quantize(placement.x + dx);
-            placement.y = quantize(placement.y + dy);
+            placement.x += dx;
+            placement.y += dy;
         }
 
-        match validate_plate_layout(&centered, parts, bed, spacing) {
+        match validate_plate_position_constraints(&centered, parts, bed, spacing) {
             Ok(()) => *plate = centered,
             Err(validation) if !bed.keep_out_zones.is_empty() && validation.only_keep_out() => {
                 warnings.push(crate::PackWarning::CenteringSkipped { plate: plate.index });
@@ -1181,6 +1177,49 @@ fn center_plates(
         }
     }
     Ok(warnings)
+}
+
+fn validate_plate_position_constraints(
+    plate: &Plate,
+    parts: &[PackablePart],
+    bed: &Bed,
+    spacing: f64,
+) -> Result<(), PlateValidation> {
+    let mut validation = PlateValidation::default();
+    let keep_outs = indexed_keep_out_shapes(bed);
+
+    for placement in &plate.placements {
+        let part = &parts[placement.part_index];
+        let shape = transform(&part.footprint.occupied, *placement);
+        let bed_clearance =
+            required_bed_clearance(spacing, part.footprint.simplification_tolerance);
+        if !inside_bed_with_clearance(bed, &shape, bed_clearance) {
+            validation.bounds = true;
+        }
+
+        let Some(candidate_bounds) = shape.bounding_rect() else {
+            validation.bounds = true;
+            continue;
+        };
+        for keep_out in &keep_outs {
+            let clearance = required_item_clearance(
+                spacing,
+                part.footprint.simplification_tolerance,
+                keep_out.simplification_tolerance,
+            );
+            if !aabb_clear(candidate_bounds, keep_out.bounds, clearance)
+                && !clear_of(&shape, &keep_out.footprint, clearance)
+            {
+                validation.keep_out = true;
+            }
+        }
+    }
+
+    if validation.is_valid() {
+        Ok(())
+    } else {
+        Err(validation)
+    }
 }
 
 fn validate_plate_layout(
