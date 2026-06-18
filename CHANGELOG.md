@@ -2,6 +2,48 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.0] - 2026-06-18
+
+### Features
+
+#### Cli
+- Parse circular bed profiles
+- Enable orcaslicer multibed output
+
+
+#### Core
+- Model circular bed shape
+- Support circular bed containment
+
+
+#### Output
+- Write orcaslicer multibed 3mf
+
+
+
+### Bug Fixes
+
+#### Output
+- Make orca multibed archives load on matching beds
+- Include prusa bed settings in multibed projects
+- Share mesh vertices in 3mf output
+
+
+
+### Refactor
+
+#### Output
+- Clarify 3mf writer names
+
+
+
+### Documentation
+
+#### General
+- Document v0.7 output validation
+
+
+
 ## [0.6.0] - 2026-06-18
 
 ### Features
@@ -199,6 +241,7 @@ All notable changes to this project will be documented in this file.
 
 
 
+[0.7.0]: https://github.com/mjonuschat/plater-rs/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/mjonuschat/plater-rs/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/mjonuschat/plater-rs/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/mjonuschat/plater-rs/compare/v0.3.0...v0.4.0
