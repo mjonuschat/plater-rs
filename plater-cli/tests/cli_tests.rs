@@ -50,6 +50,23 @@ fn assert_contains_vertex(vertices: &[(f64, f64, f64)], expected: (f64, f64, f64
     );
 }
 
+fn component_transforms(model: &str) -> Vec<Vec<f64>> {
+    model
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            (trimmed.starts_with("<component ") || trimmed.starts_with("<item "))
+                && trimmed.contains("transform=\"")
+        })
+        .map(|line| {
+            xml_attr(line, "transform")
+                .split_whitespace()
+                .map(|value| value.parse::<f64>().unwrap())
+                .collect()
+        })
+        .collect()
+}
+
 fn write_square_stl(path: &std::path::Path) {
     fs::write(
         path,
@@ -468,6 +485,121 @@ fn placement_report_writes_default_json_report() {
 }
 
 #[test]
+fn full_run_honors_printer_margin_and_reports_final_coordinates() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    write_square_stl(&input.join("square.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [defaults]
+            output_dir = "{}"
+
+            [printers.mk4]
+            bed = {{ x = 80, y = 80 }}
+            margin = 10
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            output.display(),
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--placement-report")
+        .assert()
+        .success();
+
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(output.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["sets"][0]["usable_rect"]["left_mm"], 10.0);
+    assert_eq!(report["sets"][0]["usable_rect"]["right_mm"], 70.0);
+    let instance = &report["sets"][0]["plates"][0]["instances"][0];
+    let x = instance["x_mm"].as_f64().unwrap();
+    let y = instance["y_mm"].as_f64().unwrap();
+    assert!(x > 34.9 && x < 35.1, "unexpected centered x: {x}");
+    assert!(y > 34.9 && y < 35.1, "unexpected centered y: {y}");
+
+    let model = read_zip_entry(&output.join("mk4/brackets.3mf"), "3D/3dmodel.model");
+    let transforms = component_transforms(&model);
+    assert_eq!(transforms.len(), 1);
+    assert!((transforms[0][9] - x).abs() < 0.000_1);
+    assert!((transforms[0][10] - y).abs() < 0.000_1);
+}
+
+#[test]
+fn full_run_warns_when_keep_out_blocks_centering() {
+    let temp = tempdir().unwrap();
+    let input = temp.path().join("input");
+    let output = temp.path().join("output");
+    fs::create_dir_all(&input).unwrap();
+    write_square_stl(&input.join("square.stl"));
+
+    let config = temp.path().join("prints.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"
+            [defaults]
+            output_dir = "{}"
+
+            [printers.mk4]
+            bed = {{ x = 60, y = 60 }}
+            keep_out_zones = [{{ left = 20, bottom = 20, right = 40, top = 40 }}]
+
+            [[sets]]
+            name = "brackets"
+            printer = "mk4"
+            source = {{ type = "directories", directories = ["{}"] }}
+            "#,
+            output.display(),
+            input.display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--placement-report")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "centering was skipped because a keep-out zone blocks",
+        ));
+
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(output.join("report.json")).unwrap()).unwrap();
+    assert_eq!(
+        report["sets"][0]["warnings"][0],
+        "plate 1 centering was skipped because a keep-out zone blocks the centered position"
+    );
+    let instance = &report["sets"][0]["plates"][0]["instances"][0];
+    let x = instance["x_mm"].as_f64().unwrap();
+    let y = instance["y_mm"].as_f64().unwrap();
+    assert!(
+        !(20.0..=40.0).contains(&x) || !(20.0..=40.0).contains(&y),
+        "fallback placement should avoid central keep-out, got ({x}, {y})"
+    );
+    assert!(
+        !(x > 24.9 && x < 25.1 && y > 24.9 && y < 25.1),
+        "fallback placement should not use blocked centered target"
+    );
+}
+
+#[test]
 fn placement_report_writes_csv_with_custom_literal_filename() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");
@@ -481,7 +613,9 @@ fn placement_report_writes_csv_with_custom_literal_filename() {
         format!(
             r#"
             [printers.mk4]
-            bed = {{ x = 25, y = 25 }}
+            bed = {{ x = 50, y = 50 }}
+            margin = 5
+            keep_out_zones = [{{ left = 40, bottom = 40, right = 45, top = 45 }}]
 
             [[sets]]
             name = "brackets"
@@ -513,6 +647,29 @@ fn placement_report_writes_csv_with_custom_literal_filename() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert!(headers.iter().any(|header| header == "rotation_degrees"));
+    for header in [
+        "usable_left_mm",
+        "usable_bottom_mm",
+        "usable_right_mm",
+        "usable_top_mm",
+        "keep_out_zones",
+        "x_mm",
+        "y_mm",
+    ] {
+        assert!(headers.iter().any(|actual| actual == header));
+    }
+    let row = &rows[0];
+    let field = |name: &str| {
+        let index = headers.iter().position(|header| header == name).unwrap();
+        &row[index]
+    };
+    assert_eq!(field("usable_left_mm"), "5.0");
+    assert_eq!(field("usable_bottom_mm"), "5.0");
+    assert_eq!(field("usable_right_mm"), "45.0");
+    assert_eq!(field("usable_top_mm"), "45.0");
+    assert_eq!(field("keep_out_zones"), "40,40,45,45");
+    assert!(field("x_mm").parse::<f64>().unwrap() >= 5.0);
+    assert!(field("y_mm").parse::<f64>().unwrap() >= 5.0);
 }
 
 #[test]

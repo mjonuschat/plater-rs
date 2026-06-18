@@ -56,6 +56,30 @@ include = []
 exclude = ["draft"]
 ```
 
+Printer profiles can reserve unavailable bed area with margins and rectangular
+keep-outs:
+
+```toml
+[printers.lele]
+bed = { x = 300, y = 300 }
+margin = 10
+keep_out_zones = [
+  { left = 10, bottom = 10, right = 30, top = 30 },
+]
+
+[printers.uku]
+bed = { x = 150, y = 150 }
+margin = [8, 10, 8, 10] # top, right, bottom, left
+```
+
+`margin` is optional and defaults to `0`; a single number applies to all sides,
+and `[top, right, bottom, left]` applies asymmetric margins. `keep_out_zones`
+use full-bed coordinates in millimeters. Keep-outs follow the same spacing and
+contact rules as part-to-part clearance. Final written 3MF coordinates and
+placement report coordinates are post-centering coordinates. If a keep-out zone
+blocks the centered target, plater-rs preserves the valid packed layout and
+prints a warning.
+
 Manifest sources list exact files in user-specified order:
 
 ```toml
