@@ -18,6 +18,7 @@ const CIRCLE_RADIAL_LOSS_TARGET: f64 = 0.25;
 const CIRCLE_MIN_SEGMENTS: usize = 64;
 const CIRCLE_BOUNDARY_SEED_COUNT: usize = 16;
 const OCCUPANCY_GRID_CELL_SIZE: f64 = 1.0;
+const OCCUPANCY_GRID_CANDIDATE_TOLERANCE: f64 = 0.0;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Bed {
@@ -574,7 +575,12 @@ fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Placement> {
     let candidate_tolerance = parts[part_index].footprint.simplification_tolerance;
     let static_forbidden = indexed_keep_out_shapes(bed);
     let occupancy_grid_index = options.occupancy_grid.then(|| {
-        plate_cache.ensure_occupancy_grid(bed, spacing, candidate_tolerance, &static_forbidden)
+        plate_cache.ensure_occupancy_grid(
+            bed,
+            spacing,
+            OCCUPANCY_GRID_CANDIDATE_TOLERANCE,
+            &static_forbidden,
+        )
     });
     let mut indexed_forbidden = static_forbidden;
     indexed_forbidden.extend_from_slice(&plate_cache.indexed_placed);
