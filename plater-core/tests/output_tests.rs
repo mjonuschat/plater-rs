@@ -291,15 +291,26 @@ fn writes_orca_style_multibed_3mf_zip() {
             }],
             utilization: 0.1,
         },
+        Plate {
+            index: 3,
+            placements: vec![Placement {
+                part_index: 0,
+                x: 9.0,
+                y: 10.0,
+                rotation_degrees: 0,
+            }],
+            utilization: 0.1,
+        },
     ];
 
-    write_orca_multibed_3mf(&path, &parts, &plates).unwrap();
+    write_orca_multibed_3mf(&path, &parts, &plates, BedSize { x: 300.0, y: 300.0 }).unwrap();
 
     assert_eq!(
         zip_entry_names(&path),
         vec![
             "3D/3dmodel.model".to_owned(),
             "Metadata/model_settings.config".to_owned(),
+            "Metadata/project_settings.config".to_owned(),
             "[Content_Types].xml".to_owned(),
             "_rels/.rels".to_owned(),
         ]
@@ -307,25 +318,33 @@ fn writes_orca_style_multibed_3mf_zip() {
     let content_types = read_zip_entry(&path, "[Content_Types].xml");
     let model = read_zip_entry(&path, "3D/3dmodel.model");
     let settings = read_zip_entry(&path, "Metadata/model_settings.config");
+    let project_settings = read_zip_entry(&path, "Metadata/project_settings.config");
 
     assert!(content_types.contains("Extension=\"model\""));
     assert!(!content_types.contains("Extension=\"config\""));
     assert_eq!(model.matches("<mesh>").count(), 1);
     assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 5 6 0\" printable=\"1\""));
-    assert!(model.contains("transform=\"0 1 0 -1 0 0 0 0 1 17 8 0\" printable=\"1\""));
+    assert!(model.contains("transform=\"0 1 0 -1 0 0 0 0 1 377 8 0\" printable=\"1\""));
+    assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 9 -350 0\" printable=\"1\""));
     assert!(settings.contains("<config>"));
     assert!(settings.contains("<object id=\"1\">"));
     assert!(settings.contains("key=\"name\" value=\"gear&amp;one\""));
-    assert_eq!(settings.matches("<plate>").count(), 2);
+    assert_eq!(settings.matches("<plate>").count(), 3);
     assert!(settings.contains("key=\"plater_id\" value=\"1\""));
     assert!(settings.contains("key=\"plater_id\" value=\"2\""));
-    assert_eq!(settings.matches("<model_instance>").count(), 2);
+    assert!(settings.contains("key=\"plater_id\" value=\"3\""));
+    assert_eq!(settings.matches("<model_instance>").count(), 3);
     assert!(settings.contains("key=\"object_id\" value=\"1\""));
     assert!(settings.contains("key=\"instance_id\" value=\"0\""));
     assert!(settings.contains("key=\"instance_id\" value=\"1\""));
+    assert!(settings.contains("key=\"instance_id\" value=\"2\""));
     assert!(settings.contains("key=\"identify_id\" value=\"1\""));
     assert!(settings.contains("key=\"identify_id\" value=\"2\""));
+    assert!(settings.contains("key=\"identify_id\" value=\"3\""));
     assert!(settings.contains("<assemble>"));
+    assert!(project_settings.contains("\"printable_area\""));
+    assert!(project_settings.contains("\"300x300\""));
+    assert!(project_settings.contains("\"printer_settings_id\""));
     assert!(!settings.contains("filament"));
     assert!(!settings.contains("gcode"));
     assert!(!settings.contains("thumbnail"));

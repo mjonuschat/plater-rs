@@ -34,17 +34,25 @@ pub fn write_orca_multibed_3mf(
     path: &Utf8Path,
     parts: &[PackablePart],
     plates: &[Plate],
+    bed: BedSize,
 ) -> Result<(), PackError> {
     let ids = orca_ids(path, parts, plates)?;
-    let model = build_orca_multibed_model(path, parts, plates, &ids)?;
+    let model = build_orca_multibed_model(path, parts, plates, bed, &ids)?;
     let settings = build_orca_model_settings(parts, plates, &ids);
+    let project_settings = build_orca_project_settings(path, bed)?;
     write_model_archive_with_entries(
         path,
         &model,
-        &[ZipTextEntry {
-            name: "Metadata/model_settings.config",
-            content: &settings,
-        }],
+        &[
+            ZipTextEntry {
+                name: "Metadata/model_settings.config",
+                content: &settings,
+            },
+            ZipTextEntry {
+                name: "Metadata/project_settings.config",
+                content: &project_settings,
+            },
+        ],
     )
 }
 
@@ -330,6 +338,7 @@ fn build_orca_multibed_model(
     path: &Utf8Path,
     parts: &[PackablePart],
     plates: &[Plate],
+    bed: BedSize,
     ids: &OrcaIds,
 ) -> Result<String, PackError> {
     let mut model = String::new();
@@ -347,11 +356,13 @@ fn build_orca_multibed_model(
 
     model.push_str("  </resources>\n");
     model.push_str("  <build>\n");
+    let total_plate_count = plates.len();
     for plate in plates {
+        let (bed_x, bed_y) = orca_plate_translation(path, bed, total_plate_count, plate.index)?;
         for placement in &plate.placements {
             let object_id = ids.part_object_ids[&placement.part_index];
             let transform =
-                placement_transform(path, &parts[placement.part_index], *placement, 0.0, 0.0)?;
+                placement_transform(path, &parts[placement.part_index], *placement, bed_x, bed_y)?;
             model.push_str(&format!(
                 "    <item objectid=\"{}\" transform=\"{}\" printable=\"1\"/>\n",
                 object_id, transform
@@ -417,6 +428,42 @@ fn build_orca_model_settings(parts: &[PackablePart], plates: &[Plate], ids: &Orc
     settings.push_str("  </assemble>\n");
     settings.push_str("</config>\n");
     settings
+}
+
+fn build_orca_project_settings(path: &Utf8Path, bed: BedSize) -> Result<String, PackError> {
+    if !bed.x.is_finite() || !bed.y.is_finite() || bed.x <= 0.0 || bed.y <= 0.0 {
+        return Err(output_write_message(
+            path,
+            "OrcaSlicer multi-bed output requires finite positive bed dimensions".to_owned(),
+        ));
+    }
+
+    let x = format_number(bed.x);
+    let y = format_number(bed.y);
+    let xy = format!("{x}x{y}");
+    Ok(format!(
+        concat!(
+            "{{\n",
+            "  \"bed_exclude_area\": [\n",
+            "    \"0x0\"\n",
+            "  ],\n",
+            "  \"printable_area\": [\n",
+            "    \"0x0\",\n",
+            "    \"{x}x0\",\n",
+            "    \"{xy}\",\n",
+            "    \"0x{y}\"\n",
+            "  ],\n",
+            "  \"printable_height\": \"1000\",\n",
+            "  \"printer_model\": \"plater-rs\",\n",
+            "  \"printer_settings_id\": \"plater-rs generated bed\",\n",
+            "  \"printer_technology\": \"FFF\",\n",
+            "  \"printer_variant\": \"0.4\"\n",
+            "}}\n"
+        ),
+        x = x,
+        xy = xy,
+        y = y,
+    ))
 }
 
 fn write_mesh_object(model: &mut String, object_id: usize, part: &PackablePart) {
@@ -542,6 +589,49 @@ fn prusa_bed_grid_coords(zero_based_index: usize) -> (usize, usize) {
     } else {
         (offset - square - 1, square)
     }
+}
+
+fn orca_plate_translation(
+    path: &Utf8Path,
+    bed: BedSize,
+    plate_count: usize,
+    plate_index: usize,
+) -> Result<(f64, f64), PackError> {
+    if plate_index == 0 {
+        return Err(output_write_message(
+            path,
+            "multi-bed plate index must be one-based".to_owned(),
+        ));
+    }
+    if plate_count == 0 || plate_index > plate_count {
+        return Err(output_write_message(
+            path,
+            "multi-bed plate index is outside the written plate count".to_owned(),
+        ));
+    }
+    if !bed.x.is_finite() || !bed.y.is_finite() || bed.x <= 0.0 || bed.y <= 0.0 {
+        return Err(output_write_message(
+            path,
+            "multi-bed output requires a finite positive bed size".to_owned(),
+        ));
+    }
+
+    let cols = integer_ceil_sqrt(plate_count);
+    let zero_based_index = plate_index - 1;
+    let row = zero_based_index / cols;
+    let col = zero_based_index % cols;
+    let stride_x = bed.x * 1.2;
+    let stride_y = bed.y * 1.2;
+
+    Ok((col as f64 * stride_x, -(row as f64 * stride_y)))
+}
+
+fn integer_ceil_sqrt(value: usize) -> usize {
+    let mut cols = 1usize;
+    while cols * cols < value {
+        cols += 1;
+    }
+    cols
 }
 
 fn rotated_footprint_min(part: &PackablePart, rotation: Rotation) -> Option<(f64, f64)> {

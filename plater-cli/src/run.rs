@@ -188,6 +188,7 @@ pub fn run(args: Args) -> Result<()> {
                     &single_file_output_path,
                     &packed.result.parts,
                     &packed.result.plates,
+                    packed.printer_bed,
                 )
                 .with_context(|| format!("failed to write {}", single_file_output_path))?;
             }

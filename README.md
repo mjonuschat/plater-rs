@@ -152,8 +152,10 @@ output/<printer>/<set>/plate_001.3mf
 
 `slicer = "orcaslicer"` is accepted for per-plate output and for multi-plate
 arrangement-only output. OrcaSlicer multi-plate output writes Bambu/Orca plate
-membership metadata but does not embed slicer profiles, materials, thumbnails,
-G-code, or upload metadata.
+membership metadata and minimal project bed settings so OrcaSlicer uses the
+configured printable area. OrcaSlicer may ask you to confirm that included
+printer settings are safe. plater-rs does not embed slicer profiles, materials,
+thumbnails, G-code, or upload metadata.
 
 Global config loading:
 
