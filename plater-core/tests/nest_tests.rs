@@ -1,7 +1,7 @@
 use geo::{Coord, LineString, MultiPolygon, Polygon};
 use plater_core::{
-    BedSize, Footprint, Mesh, ModelTransform, PackError, PackablePart, PartSource,
-    PlacementRotationStep, PrinterProfile, nest_parts,
+    BedConstraints, BedMargins, BedSize, Footprint, Mesh, ModelTransform, PackError, PackablePart,
+    PartSource, PlacementRotationStep, PrinterProfile, nest_parts,
 };
 
 fn rect_poly(x: f64, y: f64, width: f64, height: f64) -> Polygon<f64> {
@@ -105,18 +105,22 @@ fn part_with_tolerance(
 }
 
 fn printer(width: f64, height: f64) -> PrinterProfile {
+    constrained_printer(width, height, BedConstraints::default())
+}
+
+fn constrained_printer(width: f64, height: f64, constraints: BedConstraints) -> PrinterProfile {
     PrinterProfile {
         name: "test".to_owned(),
         bed: BedSize {
             x: width,
             y: height,
         },
-        constraints: Default::default(),
+        constraints,
     }
 }
 
 #[test]
-fn packer_places_first_part_at_bottom_left_clearance() {
+fn packer_centers_single_part_on_unconstrained_bed() {
     let parts = vec![rect_part("first", 10.0, 10.0)];
 
     let plates = nest_parts(
@@ -128,8 +132,56 @@ fn packer_places_first_part_at_bottom_left_clearance() {
     )
     .unwrap();
 
-    assert_close(plates[0].placements[0].x, 0.00125);
-    assert_close(plates[0].placements[0].y, 0.00125);
+    assert_close(plates[0].placements[0].x, 35.0);
+    assert_close(plates[0].placements[0].y, 35.0);
+}
+
+#[test]
+fn margin_constrains_and_centers_inside_usable_rect() {
+    let parts = vec![rect_part("part", 10.0, 10.0)];
+    let printer = constrained_printer(
+        100.0,
+        80.0,
+        BedConstraints {
+            margins: BedMargins {
+                top: 10.0,
+                right: 20.0,
+                bottom: 5.0,
+                left: 15.0,
+            },
+            keep_out_zones: vec![],
+        },
+    );
+
+    let plates = nest_parts(&printer, 0.0, PlacementRotationStep::None, &parts, &[0]).unwrap();
+
+    let placement = plates[0].placements[0];
+    assert_close(placement.x, 42.5);
+    assert_close(placement.y, 32.5);
+}
+
+#[test]
+fn centering_preserves_relative_offsets() {
+    let parts = vec![rect_part("a", 10.0, 10.0), rect_part("b", 10.0, 10.0)];
+
+    let plates = nest_parts(
+        &printer(80.0, 80.0),
+        0.0,
+        PlacementRotationStep::None,
+        &parts,
+        &[0, 1],
+    )
+    .unwrap();
+
+    assert_eq!(plates.len(), 1);
+    let first = plates[0].placements[0];
+    let second = plates[0].placements[1];
+    assert!(
+        (10.001..10.002).contains(&(second.x - first.x).abs()),
+        "expected spacing epsilon to be preserved, got {:?}",
+        (second.x - first.x).abs()
+    );
+    assert_close(second.y, first.y);
 }
 
 #[test]
@@ -147,18 +199,25 @@ fn packer_places_small_part_inside_existing_through_hole() {
 
     assert_eq!(plates.len(), 1);
     assert_eq!(plates[0].placements.len(), 2);
+    let frame = plates[0]
+        .placements
+        .iter()
+        .find(|placement| placement.part_index == 0)
+        .unwrap();
     let small = plates[0]
         .placements
         .iter()
         .find(|placement| placement.part_index == 1)
         .unwrap();
+    let relative_x = small.x - frame.x;
+    let relative_y = small.y - frame.y;
     assert!(
-        small.x > 12.9 && small.x < 14.0,
-        "unexpected small x placement: {small:?}",
+        relative_x > 12.49 && relative_x < 12.51,
+        "unexpected small x placement relative to frame: frame={frame:?} small={small:?}",
     );
     assert!(
-        small.y > 12.9 && small.y < 14.0,
-        "unexpected small y placement: {small:?}",
+        relative_y > 12.49 && relative_y < 12.51,
+        "unexpected small y placement relative to frame: frame={frame:?} small={small:?}",
     );
 }
 
@@ -262,6 +321,32 @@ fn packer_rejects_part_that_cannot_fit_empty_bed() {
     .unwrap_err();
 
     assert!(matches!(error, PackError::PartDoesNotFit { .. }));
+}
+
+#[test]
+fn invalid_printer_constraints_are_reported_before_packing() {
+    let parts = vec![rect_part("part", 10.0, 10.0)];
+    let printer = constrained_printer(
+        20.0,
+        20.0,
+        BedConstraints {
+            margins: BedMargins {
+                top: 10.0,
+                right: 0.0,
+                bottom: 10.0,
+                left: 0.0,
+            },
+            keep_out_zones: vec![],
+        },
+    );
+
+    let error = nest_parts(&printer, 0.0, PlacementRotationStep::None, &parts, &[0]).unwrap_err();
+
+    assert!(matches!(
+        error,
+        PackError::InvalidPrinterConstraints { printer, message }
+            if printer == "test" && message.contains("margins leave no usable rectangle")
+    ));
 }
 
 #[test]

@@ -70,7 +70,7 @@ pub fn pack_with_progress(
         instance_count: instance_indices.len(),
     });
 
-    let plates = nest_parts_with_progress(
+    let nest_result = crate::nest::nest_parts_with_progress_result(
         &request.printer,
         request.spacing,
         request.rotation_step,
@@ -78,6 +78,8 @@ pub fn pack_with_progress(
         &instance_indices,
         progress,
     )?;
+    warnings.extend(nest_result.warnings);
+    let plates = nest_result.plates;
 
     Ok(PackResult {
         parts,

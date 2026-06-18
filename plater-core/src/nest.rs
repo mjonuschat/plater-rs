@@ -9,16 +9,25 @@ use crate::footprint::{
     CANDIDATE_QUANTIZATION_STEP, GEOMETRY_CLEARANCE_EPSILON, open_ring_coords, quantize,
 };
 use crate::{
-    PackError, PackProgress, PackablePart, Placement, PlacementRotationStep, Plate, PrinterProfile,
+    KeepOutZone, PackError, PackProgress, PackablePart, Placement, PlacementRotationStep, Plate,
+    PrinterProfile, UsableRect,
 };
 
 const AREA_CAPACITY_EPSILON: f64 = 0.000_001;
 const OCCUPANCY_GRID_CELL_SIZE: f64 = 1.0;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq)]
 struct Bed {
     width: f64,
     height: f64,
+    usable: UsableRect,
+    keep_out_zones: Vec<KeepOutZone>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NestResult {
+    pub plates: Vec<Plate>,
+    pub warnings: Vec<crate::PackWarning>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,7 +102,12 @@ impl PlateCache {
         self.indexed_placed.push(indexed);
     }
 
-    fn ensure_occupancy_grid(&mut self, bed: Bed, spacing: f64, candidate_tolerance: f64) -> usize {
+    fn ensure_occupancy_grid(
+        &mut self,
+        bed: &Bed,
+        spacing: f64,
+        candidate_tolerance: f64,
+    ) -> usize {
         let spacing_bits = spacing.to_bits();
         let candidate_tolerance_bits = candidate_tolerance.to_bits();
         if let Some(index) = self.occupancy_grids.iter().position(|grid| {
@@ -128,7 +142,7 @@ struct OccupancyGridCache {
 
 impl OccupancyGridCache {
     fn from_placed(
-        bed: Bed,
+        bed: &Bed,
         spacing: f64,
         candidate_tolerance: f64,
         placed: &[IndexedPlacedShape],
@@ -358,7 +372,7 @@ impl CandidateProfile {
 
 struct PlacementSearch<'a> {
     plate: &'a Plate,
-    bed: Bed,
+    bed: &'a Bed,
     spacing: f64,
     rotation_step: PlacementRotationStep,
     parts: &'a [PackablePart],
@@ -375,7 +389,17 @@ pub fn nest_parts(
     parts: &[PackablePart],
     instances: &[usize],
 ) -> Result<Vec<Plate>, PackError> {
-    nest_parts_with_progress(printer, spacing, rotation_step, parts, instances, &|_| {})
+    Ok(
+        nest_parts_with_progress_result(
+            printer,
+            spacing,
+            rotation_step,
+            parts,
+            instances,
+            &|_| {},
+        )?
+        .plates,
+    )
 }
 
 /// Packs requested part instances and reports per-instance placement progress.
@@ -387,6 +411,25 @@ pub fn nest_parts_with_progress(
     instances: &[usize],
     progress: &(dyn Fn(PackProgress) + Sync),
 ) -> Result<Vec<Plate>, PackError> {
+    Ok(nest_parts_with_progress_result(
+        printer,
+        spacing,
+        rotation_step,
+        parts,
+        instances,
+        progress,
+    )?
+    .plates)
+}
+
+pub(crate) fn nest_parts_with_progress_result(
+    printer: &PrinterProfile,
+    spacing: f64,
+    rotation_step: PlacementRotationStep,
+    parts: &[PackablePart],
+    instances: &[usize],
+    progress: &(dyn Fn(PackProgress) + Sync),
+) -> Result<NestResult, PackError> {
     nest_parts_with_progress_options(
         printer,
         spacing,
@@ -406,10 +449,19 @@ fn nest_parts_with_progress_options(
     instances: &[usize],
     progress: &(dyn Fn(PackProgress) + Sync),
     options: NestOptions,
-) -> Result<Vec<Plate>, PackError> {
+) -> Result<NestResult, PackError> {
+    let usable =
+        printer
+            .validate_constraints()
+            .map_err(|message| PackError::InvalidPrinterConstraints {
+                printer: printer.name.clone(),
+                message,
+            })?;
     let bed = Bed {
         width: printer.bed.x,
         height: printer.bed.y,
+        usable,
+        keep_out_zones: printer.constraints.keep_out_zones.clone(),
     };
     let mut ordered = instances.to_vec();
     ordered.sort_by(|left, right| compare_instances(parts, *left, *right));
@@ -428,13 +480,13 @@ fn nest_parts_with_progress_options(
         let mut selected = None;
         for plate_offset in 0..plates.len() {
             let plate = &plates[plate_offset];
-            if !plate_has_area_capacity(plate, parts, part_index, bed) {
+            if !plate_has_area_capacity(plate, parts, part_index, &bed) {
                 continue;
             }
             let plate_cache = &mut plate_caches[plate_offset];
             if let Some(placement) = best_placement_on_plate(PlacementSearch {
                 plate,
-                bed,
+                bed: &bed,
                 spacing,
                 rotation_step,
                 parts,
@@ -466,7 +518,7 @@ fn nest_parts_with_progress_options(
         let mut plate_cache = PlateCache::default();
         let placement = best_placement_on_plate(PlacementSearch {
             plate: &plate,
-            bed,
+            bed: &bed,
             spacing,
             rotation_step,
             parts,
@@ -484,7 +536,8 @@ fn nest_parts_with_progress_options(
         plate_caches.push(plate_cache);
     }
 
-    Ok(plates)
+    let warnings = center_plates(&printer.name, &mut plates, parts, &bed, spacing)?;
+    Ok(NestResult { plates, warnings })
 }
 
 fn compare_instances(parts: &[PackablePart], left: usize, right: usize) -> Ordering {
@@ -659,7 +712,7 @@ fn indexed_placed_shape_from_parts(
 }
 
 fn bounds_prefilter(
-    bed: Bed,
+    bed: &Bed,
     spacing: f64,
     candidate_tolerance: f64,
     placed: &[IndexedPlacedShape],
@@ -712,11 +765,11 @@ fn bounds_prefilter(
     }
 }
 
-fn bounds_inside_bed_with_clearance(bed: Bed, bounds: Rect<f64>, clearance: f64) -> bool {
-    bounds.min().x > clearance
-        && bounds.min().y > clearance
-        && bounds.max().x < bed.width - clearance
-        && bounds.max().y < bed.height - clearance
+fn bounds_inside_bed_with_clearance(bed: &Bed, bounds: Rect<f64>, clearance: f64) -> bool {
+    bounds.min().x > bed.usable.left + clearance
+        && bounds.min().y > bed.usable.bottom + clearance
+        && bounds.max().x < bed.usable.right - clearance
+        && bounds.max().y < bed.usable.top - clearance
 }
 
 fn aabb_clear(left: Rect<f64>, right: Rect<f64>, clearance: f64) -> bool {
@@ -746,7 +799,7 @@ fn rectangle_distance(left: Rect<f64>, right: Rect<f64>) -> f64 {
 }
 
 fn generate_candidates(
-    bed: Bed,
+    bed: &Bed,
     spacing: f64,
     placed: &[PlacedShape],
     candidate: &MultiPolygon<f64>,
@@ -769,12 +822,12 @@ fn generate_candidates(
     };
 
     let bed_xs = [
-        bed_seed_clearance - candidate_bounds.min().x,
-        bed.width - bed_seed_clearance - candidate_bounds.max().x,
+        bed.usable.left + bed_seed_clearance - candidate_bounds.min().x,
+        bed.usable.right - bed_seed_clearance - candidate_bounds.max().x,
     ];
     let bed_ys = [
-        bed_seed_clearance - candidate_bounds.min().y,
-        bed.height - bed_seed_clearance - candidate_bounds.max().y,
+        bed.usable.bottom + bed_seed_clearance - candidate_bounds.min().y,
+        bed.usable.top - bed_seed_clearance - candidate_bounds.max().y,
     ];
 
     let mut candidates = Vec::new();
@@ -824,7 +877,7 @@ fn generate_candidates(
     candidates
 }
 
-fn push_candidate(candidates: &mut Vec<Candidate>, bed: Bed, x: f64, y: f64, angle_degrees: u16) {
+fn push_candidate(candidates: &mut Vec<Candidate>, bed: &Bed, x: f64, y: f64, angle_degrees: u16) {
     let candidate = Candidate {
         x: quantize(x),
         y: quantize(y),
@@ -842,7 +895,7 @@ fn push_candidate(candidates: &mut Vec<Candidate>, bed: Bed, x: f64, y: f64, ang
 }
 
 fn exact_feasible_transformed(
-    bed: Bed,
+    bed: &Bed,
     spacing: f64,
     candidate_tolerance: f64,
     placed: &[IndexedPlacedShape],
@@ -899,14 +952,150 @@ fn multi_polygon_distance(left: &MultiPolygon<f64>, right: &MultiPolygon<f64>) -
         .fold(f64::INFINITY, f64::min)
 }
 
-fn inside_bed_with_clearance(bed: Bed, shape: &MultiPolygon<f64>, clearance: f64) -> bool {
+fn inside_bed_with_clearance(bed: &Bed, shape: &MultiPolygon<f64>, clearance: f64) -> bool {
     let Some(bounds) = shape.bounding_rect() else {
         return false;
     };
-    bounds.min().x > clearance
-        && bounds.min().y > clearance
-        && bounds.max().x < bed.width - clearance
-        && bounds.max().y < bed.height - clearance
+    bounds.min().x > bed.usable.left + clearance
+        && bounds.min().y > bed.usable.bottom + clearance
+        && bounds.max().x < bed.usable.right - clearance
+        && bounds.max().y < bed.usable.top - clearance
+}
+
+#[derive(Debug, Default)]
+struct PlateValidation {
+    bounds: bool,
+    keep_out: bool,
+    collision: bool,
+}
+
+impl PlateValidation {
+    fn is_valid(&self) -> bool {
+        !self.bounds && !self.keep_out && !self.collision
+    }
+
+    fn only_keep_out(&self) -> bool {
+        self.keep_out && !self.bounds && !self.collision
+    }
+}
+
+fn center_plates(
+    printer_name: &str,
+    plates: &mut [Plate],
+    parts: &[PackablePart],
+    bed: &Bed,
+    spacing: f64,
+) -> Result<Vec<crate::PackWarning>, PackError> {
+    let mut warnings = Vec::new();
+    for plate in plates {
+        if plate.placements.is_empty() {
+            continue;
+        }
+        validate_plate_layout(plate, parts, bed, spacing).map_err(|violation| {
+            PackError::InvalidPrinterConstraints {
+                printer: printer_name.to_owned(),
+                message: format!(
+                    "packed plate {} is invalid before centering: {violation:?}",
+                    plate.index
+                ),
+            }
+        })?;
+
+        let Some(bounds) = plate_bounds(plate, parts) else {
+            continue;
+        };
+        let dx = bed.usable.center_x() - (bounds.min().x + bounds.max().x) / 2.0;
+        let dy = bed.usable.center_y() - (bounds.min().y + bounds.max().y) / 2.0;
+        let mut centered = plate.clone();
+        for placement in &mut centered.placements {
+            placement.x = quantize(placement.x + dx);
+            placement.y = quantize(placement.y + dy);
+        }
+
+        match validate_plate_layout(&centered, parts, bed, spacing) {
+            Ok(()) => *plate = centered,
+            Err(validation) if !bed.keep_out_zones.is_empty() && validation.only_keep_out() => {
+                warnings.push(crate::PackWarning::CenteringSkipped { plate: plate.index });
+            }
+            Err(validation) => {
+                return Err(PackError::InvalidPrinterConstraints {
+                    printer: printer_name.to_owned(),
+                    message: format!(
+                        "centering produced invalid plate {}: {validation:?}",
+                        plate.index
+                    ),
+                });
+            }
+        }
+    }
+    Ok(warnings)
+}
+
+fn validate_plate_layout(
+    plate: &Plate,
+    parts: &[PackablePart],
+    bed: &Bed,
+    spacing: f64,
+) -> Result<(), PlateValidation> {
+    let mut validation = PlateValidation::default();
+    let mut shapes = Vec::new();
+    for placement in &plate.placements {
+        let part = &parts[placement.part_index];
+        let shape = transform(&part.footprint.occupied, *placement);
+        let bed_clearance =
+            required_bed_clearance(spacing, part.footprint.simplification_tolerance);
+        if !inside_bed_with_clearance(bed, &shape, bed_clearance) {
+            validation.bounds = true;
+        }
+        shapes.push((placement.part_index, shape));
+    }
+
+    for left_index in 0..shapes.len() {
+        for right_index in (left_index + 1)..shapes.len() {
+            let (left_part_index, left_shape) = &shapes[left_index];
+            let (right_part_index, right_shape) = &shapes[right_index];
+            let clearance = required_item_clearance(
+                spacing,
+                parts[*left_part_index].footprint.simplification_tolerance,
+                parts[*right_part_index].footprint.simplification_tolerance,
+            );
+            if !clear_of(left_shape, right_shape, clearance) {
+                validation.collision = true;
+            }
+        }
+    }
+
+    if validation.is_valid() {
+        Ok(())
+    } else {
+        Err(validation)
+    }
+}
+
+fn plate_bounds(plate: &Plate, parts: &[PackablePart]) -> Option<Rect<f64>> {
+    let mut bounds = None;
+    for placement in &plate.placements {
+        let shape = transform(&parts[placement.part_index].footprint.occupied, *placement);
+        let shape_bounds = shape.bounding_rect()?;
+        bounds = Some(match bounds {
+            None => shape_bounds,
+            Some(current) => rect_union(current, shape_bounds),
+        });
+    }
+    bounds
+}
+
+fn rect_union(left: Rect<f64>, right: Rect<f64>) -> Rect<f64> {
+    Rect::new(
+        Coord {
+            x: left.min().x.min(right.min().x),
+            y: left.min().y.min(right.min().y),
+        },
+        Coord {
+            x: left.max().x.max(right.max().x),
+            y: left.max().y.max(right.max().y),
+        },
+    )
 }
 
 fn footprint_matches_bounds(shape: &MultiPolygon<f64>, bounds: Rect<f64>) -> bool {
@@ -1054,11 +1243,14 @@ fn plate_has_area_capacity(
     plate: &Plate,
     parts: &[PackablePart],
     part_index: usize,
-    bed: Bed,
+    bed: &Bed,
 ) -> bool {
+    if !bed.keep_out_zones.is_empty() {
+        return true;
+    }
     let used = plate_used_area(plate, parts);
     let next = parts[part_index].footprint.area;
-    used + next <= bed.width * bed.height + AREA_CAPACITY_EPSILON
+    used + next <= bed.usable.area() + AREA_CAPACITY_EPSILON
 }
 
 fn utilization(plate: &Plate, parts: &[PackablePart], printer: &PrinterProfile) -> f64 {
@@ -1078,6 +1270,20 @@ mod tests {
     use super::*;
     use geo::Area;
 
+    fn test_bed(width: f64, height: f64) -> Bed {
+        Bed {
+            width,
+            height,
+            usable: UsableRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: width,
+                top: height,
+            },
+            keep_out_zones: vec![],
+        }
+    }
+
     #[test]
     fn candidate_generation_scales_linearly_with_anchor_count() {
         let placed = PlacedShape {
@@ -1093,17 +1299,8 @@ mod tests {
         let candidate = subdivided_rectangle(10.0, 10.0, 1);
         let anchor_count = ring_anchors(&transform(&placed.footprint, placed.placement)).len();
 
-        let candidates = generate_candidates(
-            Bed {
-                width: 150.0,
-                height: 150.0,
-            },
-            0.0,
-            &[placed],
-            &candidate,
-            0.0,
-            0,
-        );
+        let candidates =
+            generate_candidates(&test_bed(150.0, 150.0), 0.0, &[placed], &candidate, 0.0, 0);
 
         assert_eq!(anchor_count, 400);
         assert!(
@@ -1161,13 +1358,10 @@ mod tests {
             }],
             utilization: 0.6,
         };
-        let bed = Bed {
-            width: 10.0,
-            height: 10.0,
-        };
+        let bed = test_bed(10.0, 10.0);
 
-        assert!(plate_has_area_capacity(&plate, &parts, 1, bed));
-        assert!(!plate_has_area_capacity(&plate, &parts, 2, bed));
+        assert!(plate_has_area_capacity(&plate, &parts, 1, &bed));
+        assert!(!plate_has_area_capacity(&plate, &parts, 2, &bed));
     }
 
     #[test]
@@ -1179,15 +1373,7 @@ mod tests {
             simplification_tolerance: 0.0,
         };
         let candidate = MultiPolygon(vec![rectangle(0.0, 0.0, 10.0, 10.0)]);
-        let cache = OccupancyGridCache::from_placed(
-            Bed {
-                width: 40.0,
-                height: 40.0,
-            },
-            1.0,
-            0.0,
-            &[placed],
-        );
+        let cache = OccupancyGridCache::from_placed(&test_bed(40.0, 40.0), 1.0, 0.0, &[placed]);
         let profile = CandidateProfile::new(&candidate, 0, Some(1.0)).unwrap();
         let stamp = profile.stamp.as_ref().unwrap();
 
@@ -1203,15 +1389,7 @@ mod tests {
             simplification_tolerance: 0.0,
         };
         let candidate = MultiPolygon(vec![rectangle(0.0, 0.0, 10.0, 10.0)]);
-        let cache = OccupancyGridCache::from_placed(
-            Bed {
-                width: 40.0,
-                height: 40.0,
-            },
-            1.0,
-            0.0,
-            &[placed],
-        );
+        let cache = OccupancyGridCache::from_placed(&test_bed(40.0, 40.0), 1.0, 0.0, &[placed]);
         let profile = CandidateProfile::new(&candidate, 0, Some(1.0)).unwrap();
         let stamp = profile.stamp.as_ref().unwrap();
 
@@ -1270,8 +1448,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            placement_signature(&with_grid),
-            placement_signature(&without_grid)
+            placement_signature(&with_grid.plates),
+            placement_signature(&without_grid.plates)
         );
     }
 
@@ -1313,25 +1491,25 @@ mod tests {
 
         assert_eq!(optimized, exact_path);
         assert_eq!(
-            placement_snapshot(&optimized),
+            placement_snapshot(&optimized.plates),
             vec![
                 vec![
-                    "0:0.50125:0.50125:0",
-                    "0:23.00250:0.50125:0",
-                    "0:45.50375:0.50125:0",
-                    "1:0.50125:23.00250:0",
-                    "1:41.00250:23.00250:0",
-                    "1:11.00250:29.50375:180",
-                    "1:51.50375:29.50375:180",
-                    "2:31.00250:51.00250:180",
-                    "2:0.50125:52.00500:0",
-                    "2:52.00500:52.00500:0",
+                    "0:1.49875:1.24825:0",
+                    "0:24.00000:1.24825:0",
+                    "0:46.50125:1.24825:0",
+                    "1:1.49875:23.74950:0",
+                    "1:42.00000:23.74950:0",
+                    "1:12.00000:30.25075:180",
+                    "1:52.50125:30.25075:180",
+                    "2:32.00000:51.74950:180",
+                    "2:1.49875:52.75200:0",
+                    "2:53.00250:52.75200:0",
                 ],
-                vec!["2:0.50125:0.50125:0", "2:19.00250:0.50125:180"],
+                vec!["2:20.74950:27.00000:0", "2:39.25075:27.00000:180"],
             ],
         );
-        assert_eq!(total_placements(&optimized), instances.len());
-        assert_exactly_feasible(&optimized, &parts, &printer, spacing);
+        assert_eq!(total_placements(&optimized.plates), instances.len());
+        assert_exactly_feasible(&optimized.plates, &parts, &printer, spacing);
     }
 
     #[test]
@@ -1476,10 +1654,7 @@ mod tests {
         printer: &PrinterProfile,
         spacing: f64,
     ) {
-        let bed = Bed {
-            width: printer.bed.x,
-            height: printer.bed.y,
-        };
+        let bed = test_bed(printer.bed.x, printer.bed.y);
         for plate in plates {
             let mut placed: Vec<IndexedPlacedShape> = Vec::new();
             for placement in &plate.placements {
@@ -1487,7 +1662,7 @@ mod tests {
                 let indexed = indexed_placed_shape(part, *placement).unwrap();
                 assert!(
                     bounds_inside_bed_with_clearance(
-                        bed,
+                        &bed,
                         indexed.bounds,
                         required_bed_clearance(spacing, part.footprint.simplification_tolerance),
                     ),
