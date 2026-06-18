@@ -151,7 +151,7 @@ fn nest_parts_with_progress_options(
                 .expect("selected plate must still exist");
             plate.placements.push(placement);
             plate.utilization = utilization(plate, parts, printer);
-            plate_caches[plate_index - 1].add_placement(&parts[part_index], placement);
+            plate_caches[plate_index - 1].add_placement(&parts[part_index], placement)?;
             continue;
         }
 
@@ -176,7 +176,7 @@ fn nest_parts_with_progress_options(
         })?;
         plate.placements.push(placement);
         plate.utilization = utilization(&plate, parts, printer);
-        plate_cache.add_placement(&parts[part_index], placement);
+        plate_cache.add_placement(&parts[part_index], placement)?;
         plates.push(plate);
         plate_caches.push(plate_cache);
     }

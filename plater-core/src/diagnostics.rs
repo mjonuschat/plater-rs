@@ -37,6 +37,9 @@ pub enum PackError {
     /// A requested model preprocessing transform produced invalid geometry.
     #[error("model transform is invalid for {part}: {message}")]
     InvalidTransform { part: String, message: String },
+    /// A placement was committed but could not be indexed for later collision checks.
+    #[error("internal packing invariant failed: {message}")]
+    InternalPackingInvariant { message: String },
     /// Output writing was stopped because the target path already exists.
     #[error("output path already exists: {path}")]
     OutputExists { path: Utf8PathBuf },
