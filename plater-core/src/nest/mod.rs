@@ -1,34 +1,31 @@
 use std::cmp::Ordering;
 
-use geo::{
-    BoundingRect, Contains, Coord, Distance, Euclidean, Intersects, LineString, MultiPolygon,
-    Point, Polygon, Rect,
-};
+use geo::{BoundingRect, Coord, MultiPolygon, Rect};
 use rayon::prelude::*;
 
-use crate::footprint::{
-    CANDIDATE_QUANTIZATION_STEP, GEOMETRY_CLEARANCE_EPSILON, open_ring_coords, quantize,
-};
+use crate::footprint::{CANDIDATE_QUANTIZATION_STEP, quantize};
 use crate::{
-    BedShape, KeepOutZone, PackError, PackProgress, PackablePart, Placement, PlacementRotationStep,
-    Plate, PrinterProfile, UsableRect,
+    BedShape, PackError, PackProgress, PackablePart, Placement, PlacementRotationStep, Plate,
+    PrinterProfile,
 };
 
-const AREA_CAPACITY_EPSILON: f64 = 0.000_001;
-const CIRCLE_RADIAL_LOSS_TARGET: f64 = 0.25;
-const CIRCLE_MIN_SEGMENTS: usize = 64;
-const CIRCLE_BOUNDARY_SEED_COUNT: usize = 16;
-const OCCUPANCY_GRID_CELL_SIZE: f64 = 1.0;
-const OCCUPANCY_GRID_CANDIDATE_TOLERANCE: f64 = 0.0;
+mod cache;
+mod geometry;
+mod occupancy;
 
-#[derive(Debug, Clone, PartialEq)]
-struct Bed {
-    width: f64,
-    height: f64,
-    usable: UsableRect,
-    shape: BedShape,
-    keep_out_zones: Vec<KeepOutZone>,
-}
+use cache::PlateCache;
+use geometry::{
+    Bed, BoundsPrefilter, CIRCLE_BOUNDARY_SEED_COUNT, IndexedPlacedShape, aabb_clear,
+    bounds_prefilter, clear_of, exact_feasible_transformed, footprint_matches_bounds,
+    indexed_keep_out_shapes, inside_bed_with_clearance, plate_has_area_capacity,
+    required_bed_clearance, required_item_clearance, ring_anchors, transform, utilization,
+};
+use occupancy::{CandidateStamp, OCCUPANCY_GRID_CANDIDATE_TOLERANCE, OccupancyGridCache};
+
+#[cfg(test)]
+use geometry::{
+    bounds_inside_bed_with_clearance, indexed_placed_shape, indexed_placed_shape_from_parts,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NestResult {
@@ -50,21 +47,6 @@ struct CandidateChoice {
     candidate_index: usize,
 }
 
-#[derive(Debug, Clone)]
-struct IndexedPlacedShape {
-    footprint: MultiPolygon<f64>,
-    bounds: Rect<f64>,
-    aabb_is_exact: bool,
-    simplification_tolerance: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BoundsPrefilter {
-    Reject,
-    Clear,
-    NeedsExact,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct NestOptions {
     occupancy_grid: bool,
@@ -73,260 +55,6 @@ struct NestOptions {
 const DEFAULT_NEST_OPTIONS: NestOptions = NestOptions {
     occupancy_grid: true,
 };
-
-#[derive(Debug, Clone, Default)]
-struct PlateCache {
-    indexed_placed: Vec<IndexedPlacedShape>,
-    occupancy_grids: Vec<OccupancyGridCache>,
-}
-
-impl PlateCache {
-    fn add_placement(&mut self, part: &PackablePart, placement: Placement) {
-        let Some(indexed) = indexed_placed_shape(part, placement) else {
-            return;
-        };
-        for grid in &mut self.occupancy_grids {
-            grid.rasterize_placed(&indexed);
-        }
-        self.indexed_placed.push(indexed);
-    }
-
-    fn ensure_occupancy_grid(
-        &mut self,
-        bed: &Bed,
-        spacing: f64,
-        candidate_tolerance: f64,
-        static_forbidden: &[IndexedPlacedShape],
-    ) -> usize {
-        let spacing_bits = spacing.to_bits();
-        let candidate_tolerance_bits = candidate_tolerance.to_bits();
-        if let Some(index) = self.occupancy_grids.iter().position(|grid| {
-            grid.spacing_bits == spacing_bits
-                && grid.candidate_tolerance_bits == candidate_tolerance_bits
-        }) {
-            return index;
-        }
-
-        let mut all_forbidden = static_forbidden.to_vec();
-        all_forbidden.extend_from_slice(&self.indexed_placed);
-        let grid =
-            OccupancyGridCache::from_placed(bed, spacing, candidate_tolerance, &all_forbidden);
-        self.occupancy_grids.push(grid);
-        self.occupancy_grids.len() - 1
-    }
-}
-
-#[derive(Debug, Clone)]
-struct OccupancyGridCache {
-    width: usize,
-    height: usize,
-    cell_size: f64,
-    spacing: f64,
-    spacing_bits: u64,
-    candidate_tolerance: f64,
-    candidate_tolerance_bits: u64,
-    cells: Vec<u64>,
-}
-
-impl OccupancyGridCache {
-    fn from_placed(
-        bed: &Bed,
-        spacing: f64,
-        candidate_tolerance: f64,
-        placed: &[IndexedPlacedShape],
-    ) -> Self {
-        let width = (bed.width / OCCUPANCY_GRID_CELL_SIZE).ceil().max(0.0) as usize;
-        let height = (bed.height / OCCUPANCY_GRID_CELL_SIZE).ceil().max(0.0) as usize;
-        let cell_words = width.saturating_mul(height).div_ceil(64);
-        let mut grid = Self {
-            width,
-            height,
-            cell_size: OCCUPANCY_GRID_CELL_SIZE,
-            spacing,
-            spacing_bits: spacing.to_bits(),
-            candidate_tolerance,
-            candidate_tolerance_bits: candidate_tolerance.to_bits(),
-            cells: vec![0; cell_words],
-        };
-        for placed in placed {
-            grid.rasterize_placed(placed);
-        }
-        grid
-    }
-
-    fn rasterize_placed(&mut self, placed: &IndexedPlacedShape) {
-        if self.width == 0 || self.height == 0 {
-            return;
-        }
-
-        let clearance = required_item_clearance(
-            self.spacing,
-            self.candidate_tolerance,
-            placed.simplification_tolerance,
-        );
-        let min_col = self.clamped_floor_col(placed.bounds.min().x - clearance);
-        let max_col = self.clamped_ceil_col(placed.bounds.max().x + clearance);
-        let min_row = self.clamped_floor_row(placed.bounds.min().y - clearance);
-        let max_row = self.clamped_ceil_row(placed.bounds.max().y + clearance);
-
-        for row in min_row..max_row {
-            for col in min_col..max_col {
-                if self.cell_is_inside_forbidden_region(col, row, &placed.footprint, clearance) {
-                    self.set(col, row);
-                }
-            }
-        }
-    }
-
-    fn fast_reject(&self, stamp: &CandidateStamp, x: f64, y: f64) -> bool {
-        let Some(base_col) = self.stamp_base_index(x) else {
-            return false;
-        };
-        let Some(base_row) = self.stamp_base_index(y) else {
-            return false;
-        };
-
-        stamp.cells.iter().any(|cell| {
-            let Some(col) = base_col.checked_add(cell.col) else {
-                return false;
-            };
-            let Some(row) = base_row.checked_add(cell.row) else {
-                return false;
-            };
-            col < self.width && row < self.height && self.is_set(col, row)
-        })
-    }
-
-    fn cell_is_inside_forbidden_region(
-        &self,
-        col: usize,
-        row: usize,
-        footprint: &MultiPolygon<f64>,
-        clearance: f64,
-    ) -> bool {
-        let half_diagonal = self.cell_size * 2.0_f64.sqrt() / 2.0;
-        let center = self.cell_center(col, row);
-        if clearance > half_diagonal
-            && Euclidean.distance(&center, footprint) <= clearance - half_diagonal
-        {
-            return true;
-        }
-
-        if clearance <= half_diagonal {
-            return footprint.contains(&self.cell_polygon(col, row));
-        }
-
-        false
-    }
-
-    fn cell_polygon(&self, col: usize, row: usize) -> Polygon<f64> {
-        let min_x = col as f64 * self.cell_size;
-        let min_y = row as f64 * self.cell_size;
-        let max_x = min_x + self.cell_size;
-        let max_y = min_y + self.cell_size;
-        Polygon::new(
-            LineString::new(vec![
-                Coord { x: min_x, y: min_y },
-                Coord { x: max_x, y: min_y },
-                Coord { x: max_x, y: max_y },
-                Coord { x: min_x, y: max_y },
-                Coord { x: min_x, y: min_y },
-            ]),
-            vec![],
-        )
-    }
-
-    fn cell_center(&self, col: usize, row: usize) -> Point<f64> {
-        Point::new(
-            (col as f64 + 0.5) * self.cell_size,
-            (row as f64 + 0.5) * self.cell_size,
-        )
-    }
-
-    fn stamp_base_index(&self, value: f64) -> Option<usize> {
-        if !value.is_finite() {
-            return None;
-        }
-        let base = (value / self.cell_size + 0.5).floor();
-        if base < 0.0 {
-            None
-        } else {
-            Some(base as usize)
-        }
-    }
-
-    fn set(&mut self, col: usize, row: usize) {
-        let bit_index = row * self.width + col;
-        self.cells[bit_index / 64] |= 1_u64 << (bit_index % 64);
-    }
-
-    fn is_set(&self, col: usize, row: usize) -> bool {
-        let bit_index = row * self.width + col;
-        (self.cells[bit_index / 64] & (1_u64 << (bit_index % 64))) != 0
-    }
-
-    fn clamped_floor_col(&self, value: f64) -> usize {
-        if !value.is_finite() || value <= 0.0 {
-            return 0;
-        }
-        ((value / self.cell_size).floor() as usize).min(self.width)
-    }
-
-    fn clamped_ceil_col(&self, value: f64) -> usize {
-        if !value.is_finite() || value <= 0.0 {
-            return 0;
-        }
-        ((value / self.cell_size).ceil() as usize).min(self.width)
-    }
-
-    fn clamped_floor_row(&self, value: f64) -> usize {
-        if !value.is_finite() || value <= 0.0 {
-            return 0;
-        }
-        ((value / self.cell_size).floor() as usize).min(self.height)
-    }
-
-    fn clamped_ceil_row(&self, value: f64) -> usize {
-        if !value.is_finite() || value <= 0.0 {
-            return 0;
-        }
-        ((value / self.cell_size).ceil() as usize).min(self.height)
-    }
-}
-
-#[derive(Debug, Clone)]
-struct CandidateStamp {
-    cells: Vec<StampCell>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct StampCell {
-    col: usize,
-    row: usize,
-}
-
-impl CandidateStamp {
-    fn from_normalized(shape: &MultiPolygon<f64>, cell_size: f64) -> Option<Self> {
-        let bounds = shape.bounding_rect()?;
-        let min_col = (bounds.min().x / cell_size).floor().max(0.0) as usize;
-        let max_col = (bounds.max().x / cell_size).ceil().max(0.0) as usize;
-        let min_row = (bounds.min().y / cell_size).floor().max(0.0) as usize;
-        let max_row = (bounds.max().y / cell_size).ceil().max(0.0) as usize;
-        let mut cells = Vec::new();
-        for row in min_row..max_row {
-            for col in min_col..max_col {
-                let point = Point::new(
-                    (col as f64 + 0.5) * cell_size,
-                    (row as f64 + 0.5) * cell_size,
-                );
-                if shape.contains(&point) {
-                    cells.push(StampCell { col, row });
-                }
-            }
-        }
-        Some(Self { cells })
-    }
-}
 
 #[derive(Debug, Clone)]
 struct CandidateProfile {
@@ -734,54 +462,6 @@ fn placement_can_improve_best(
     })
 }
 
-fn keep_out_polygon(zone: KeepOutZone) -> Polygon<f64> {
-    Polygon::new(
-        LineString::new(vec![
-            Coord {
-                x: zone.left,
-                y: zone.bottom,
-            },
-            Coord {
-                x: zone.right,
-                y: zone.bottom,
-            },
-            Coord {
-                x: zone.right,
-                y: zone.top,
-            },
-            Coord {
-                x: zone.left,
-                y: zone.top,
-            },
-            Coord {
-                x: zone.left,
-                y: zone.bottom,
-            },
-        ]),
-        vec![],
-    )
-}
-
-fn keep_out_shape(zone: KeepOutZone) -> MultiPolygon<f64> {
-    MultiPolygon(vec![keep_out_polygon(zone)])
-}
-
-fn indexed_keep_out_shapes(bed: &Bed) -> Vec<IndexedPlacedShape> {
-    bed.keep_out_zones
-        .iter()
-        .filter_map(|zone| {
-            let footprint = keep_out_shape(*zone);
-            let bounds = footprint.bounding_rect()?;
-            Some(IndexedPlacedShape {
-                footprint,
-                bounds,
-                aabb_is_exact: true,
-                simplification_tolerance: 0.0,
-            })
-        })
-        .collect()
-}
-
 fn compare_placement_key(
     left_bounds: Rect<f64>,
     left: Placement,
@@ -794,172 +474,6 @@ fn compare_placement_key(
         .then_with(|| quantize(left.y).total_cmp(&quantize(right.y)))
         .then_with(|| quantize(left.x).total_cmp(&quantize(right.x)))
         .then_with(|| left.rotation_degrees.cmp(&right.rotation_degrees))
-}
-
-fn indexed_placed_shape(part: &PackablePart, placement: Placement) -> Option<IndexedPlacedShape> {
-    indexed_placed_shape_from_parts(
-        &part.footprint.occupied,
-        placement,
-        part.footprint.simplification_tolerance,
-    )
-}
-
-fn indexed_placed_shape_from_parts(
-    footprint: &MultiPolygon<f64>,
-    placement: Placement,
-    simplification_tolerance: f64,
-) -> Option<IndexedPlacedShape> {
-    let footprint = transform(footprint, placement);
-    let bounds = footprint.bounding_rect()?;
-    let aabb_is_exact = footprint_matches_bounds(&footprint, bounds);
-    Some(IndexedPlacedShape {
-        footprint,
-        bounds,
-        aabb_is_exact,
-        simplification_tolerance,
-    })
-}
-
-fn bounds_prefilter(
-    bed: &Bed,
-    spacing: f64,
-    candidate_tolerance: f64,
-    placed: &[IndexedPlacedShape],
-    candidate_bounds: Rect<f64>,
-    candidate_aabb_is_exact: bool,
-) -> BoundsPrefilter {
-    let bed_clearance = required_bed_clearance(spacing, candidate_tolerance);
-    if !bounds_inside_bed_with_clearance(bed, candidate_bounds, bed_clearance) {
-        return BoundsPrefilter::Reject;
-    }
-
-    let overlapping: Vec<&IndexedPlacedShape> = placed
-        .iter()
-        .filter(|existing| {
-            let clearance = required_item_clearance(
-                spacing,
-                candidate_tolerance,
-                existing.simplification_tolerance,
-            );
-            !aabb_clear(candidate_bounds, existing.bounds, clearance)
-        })
-        .collect();
-    if overlapping.is_empty() {
-        return if bed_is_rectangular(bed) {
-            BoundsPrefilter::Clear
-        } else {
-            BoundsPrefilter::NeedsExact
-        };
-    }
-
-    if bed_is_rectangular(bed)
-        && candidate_aabb_is_exact
-        && overlapping.iter().all(|existing| {
-            let clearance = required_item_clearance(
-                spacing,
-                candidate_tolerance,
-                existing.simplification_tolerance,
-            );
-            existing.aabb_is_exact
-                && rectangle_distance(candidate_bounds, existing.bounds) > clearance
-        })
-    {
-        BoundsPrefilter::Clear
-    } else if candidate_aabb_is_exact
-        && overlapping.iter().any(|existing| {
-            let clearance = required_item_clearance(
-                spacing,
-                candidate_tolerance,
-                existing.simplification_tolerance,
-            );
-            existing.aabb_is_exact
-                && rectangle_distance(candidate_bounds, existing.bounds) <= clearance
-        })
-    {
-        BoundsPrefilter::Reject
-    } else {
-        BoundsPrefilter::NeedsExact
-    }
-}
-
-fn bounds_inside_bed_with_clearance(bed: &Bed, bounds: Rect<f64>, clearance: f64) -> bool {
-    bounds.min().x > bed.usable.left + clearance
-        && bounds.min().y > bed.usable.bottom + clearance
-        && bounds.max().x < bed.usable.right - clearance
-        && bounds.max().y < bed.usable.top - clearance
-}
-
-fn aabb_clear(left: Rect<f64>, right: Rect<f64>, clearance: f64) -> bool {
-    left.max().x + clearance < right.min().x
-        || right.max().x + clearance < left.min().x
-        || left.max().y + clearance < right.min().y
-        || right.max().y + clearance < left.min().y
-}
-
-fn rectangle_distance(left: Rect<f64>, right: Rect<f64>) -> f64 {
-    let x_gap = if left.max().x < right.min().x {
-        right.min().x - left.max().x
-    } else if right.max().x < left.min().x {
-        left.min().x - right.max().x
-    } else {
-        0.0
-    };
-    let y_gap = if left.max().y < right.min().y {
-        right.min().y - left.max().y
-    } else if right.max().y < left.min().y {
-        left.min().y - right.max().y
-    } else {
-        0.0
-    };
-
-    x_gap.hypot(y_gap)
-}
-
-fn circle_segments(radius: f64) -> usize {
-    if !radius.is_finite() || radius <= 0.0 {
-        return CIRCLE_MIN_SEGMENTS;
-    }
-    let ratio = (1.0 - CIRCLE_RADIAL_LOSS_TARGET / radius).clamp(-1.0, 1.0);
-    let angle = ratio.acos();
-    if angle <= 0.0 || !angle.is_finite() {
-        CIRCLE_MIN_SEGMENTS
-    } else {
-        CIRCLE_MIN_SEGMENTS.max((std::f64::consts::PI / angle).ceil() as usize)
-    }
-}
-
-fn circle_polygon(center_x: f64, center_y: f64, radius: f64) -> Option<MultiPolygon<f64>> {
-    if !center_x.is_finite() || !center_y.is_finite() || !radius.is_finite() || radius <= 0.0 {
-        return None;
-    }
-    let segments = circle_segments(radius);
-    let mut coords = Vec::with_capacity(segments + 1);
-    for index in 0..segments {
-        let angle = std::f64::consts::TAU * index as f64 / segments as f64;
-        coords.push(Coord {
-            x: center_x + radius * angle.cos(),
-            y: center_y + radius * angle.sin(),
-        });
-    }
-    coords.push(coords[0]);
-    Some(MultiPolygon(vec![Polygon::new(
-        LineString::new(coords),
-        vec![],
-    )]))
-}
-
-fn circular_inner_bed(bed: &Bed, clearance: f64) -> Option<MultiPolygon<f64>> {
-    let BedShape::Circle { .. } = bed.shape else {
-        return None;
-    };
-    let center_x = bed.usable.center_x();
-    let center_y = bed.usable.center_y();
-    let radius = bed.usable.width().min(bed.usable.height()) / 2.0 - clearance;
-    circle_polygon(center_x, center_y, radius)
-}
-
-fn bed_is_rectangular(bed: &Bed) -> bool {
-    matches!(bed.shape, BedShape::Rectangle)
 }
 
 fn generate_candidates(
@@ -1107,83 +621,6 @@ fn push_candidate(candidates: &mut Vec<Candidate>, bed: &Bed, x: f64, y: f64, an
     {
         candidates.push(candidate);
     }
-}
-
-fn exact_feasible_transformed(
-    bed: &Bed,
-    spacing: f64,
-    candidate_tolerance: f64,
-    placed: &[IndexedPlacedShape],
-    transformed: &MultiPolygon<f64>,
-) -> bool {
-    if !spacing.is_finite() || spacing < 0.0 {
-        return false;
-    }
-
-    let bed_clearance = required_bed_clearance(spacing, candidate_tolerance);
-    if !inside_bed_with_clearance(bed, transformed, bed_clearance) {
-        return false;
-    }
-    let Some(candidate_bounds) = transformed.bounding_rect() else {
-        return false;
-    };
-
-    placed
-        .iter()
-        .filter(|existing| {
-            let clearance = required_item_clearance(
-                spacing,
-                candidate_tolerance,
-                existing.simplification_tolerance,
-            );
-            !aabb_clear(candidate_bounds, existing.bounds, clearance)
-        })
-        .all(|existing| {
-            let clearance = required_item_clearance(
-                spacing,
-                candidate_tolerance,
-                existing.simplification_tolerance,
-            );
-            clear_of(transformed, &existing.footprint, clearance)
-        })
-}
-
-fn clear_of(left: &MultiPolygon<f64>, right: &MultiPolygon<f64>, clearance: f64) -> bool {
-    if left.intersects(right) {
-        return false;
-    }
-    multi_polygon_distance(left, right) > clearance
-}
-
-fn multi_polygon_distance(left: &MultiPolygon<f64>, right: &MultiPolygon<f64>) -> f64 {
-    left.0
-        .iter()
-        .flat_map(|left_polygon| {
-            right
-                .0
-                .iter()
-                .map(move |right_polygon| Euclidean.distance(left_polygon, right_polygon))
-        })
-        .fold(f64::INFINITY, f64::min)
-}
-
-fn inside_bed_with_clearance(bed: &Bed, shape: &MultiPolygon<f64>, clearance: f64) -> bool {
-    let Some(bounds) = shape.bounding_rect() else {
-        return false;
-    };
-    if !bounds_inside_bed_with_clearance(bed, bounds, clearance) {
-        return false;
-    }
-    if matches!(bed.shape, BedShape::Circle { .. }) {
-        let Some(inner) = circular_inner_bed(bed, clearance) else {
-            return false;
-        };
-        let Some(circle) = inner.0.first() else {
-            return false;
-        };
-        return shape.0.iter().all(|polygon| circle.contains(polygon));
-    }
-    true
 }
 
 #[derive(Debug, Default)]
@@ -1381,174 +818,11 @@ fn rect_union(left: Rect<f64>, right: Rect<f64>) -> Rect<f64> {
     )
 }
 
-fn footprint_matches_bounds(shape: &MultiPolygon<f64>, bounds: Rect<f64>) -> bool {
-    if shape.0.len() != 1 {
-        return false;
-    }
-    let polygon = &shape.0[0];
-    if !polygon.interiors().is_empty() {
-        return false;
-    }
-
-    let mut coords = open_ring_coords(polygon.exterior());
-    coords.sort_by(|left, right| {
-        left.x
-            .total_cmp(&right.x)
-            .then_with(|| left.y.total_cmp(&right.y))
-    });
-    coords.dedup_by(|left, right| approx_eq(left.x, right.x) && approx_eq(left.y, right.y));
-
-    let expected = [
-        Coord {
-            x: bounds.min().x,
-            y: bounds.min().y,
-        },
-        Coord {
-            x: bounds.min().x,
-            y: bounds.max().y,
-        },
-        Coord {
-            x: bounds.max().x,
-            y: bounds.min().y,
-        },
-        Coord {
-            x: bounds.max().x,
-            y: bounds.max().y,
-        },
-    ];
-
-    coords.len() == expected.len()
-        && coords.iter().zip(expected).all(|(actual, expected)| {
-            approx_eq(actual.x, expected.x) && approx_eq(actual.y, expected.y)
-        })
-}
-
-fn approx_eq(left: f64, right: f64) -> bool {
-    (left - right).abs() <= CANDIDATE_QUANTIZATION_STEP
-}
-
-fn ring_anchors(shape: &MultiPolygon<f64>) -> Vec<Coord<f64>> {
-    let mut anchors = Vec::new();
-    for polygon in &shape.0 {
-        anchors.extend(open_ring_coords(polygon.exterior()));
-        for ring in polygon.interiors() {
-            anchors.extend(open_ring_coords(ring));
-        }
-    }
-    anchors
-}
-
-fn transform(shape: &MultiPolygon<f64>, placement: Placement) -> MultiPolygon<f64> {
-    let rotated = MultiPolygon(
-        shape
-            .0
-            .iter()
-            .map(|polygon| {
-                Polygon::new(
-                    rotate_ring(polygon.exterior(), placement.rotation_degrees),
-                    polygon
-                        .interiors()
-                        .iter()
-                        .map(|ring| rotate_ring(ring, placement.rotation_degrees))
-                        .collect(),
-                )
-            })
-            .collect(),
-    );
-
-    let Some(rotated_bounds) = rotated.bounding_rect() else {
-        return rotated;
-    };
-    let dx = placement.x - rotated_bounds.min().x;
-    let dy = placement.y - rotated_bounds.min().y;
-
-    MultiPolygon(
-        rotated
-            .0
-            .iter()
-            .map(|polygon| {
-                Polygon::new(
-                    translate_ring(polygon.exterior(), dx, dy),
-                    polygon
-                        .interiors()
-                        .iter()
-                        .map(|ring| translate_ring(ring, dx, dy))
-                        .collect(),
-                )
-            })
-            .collect(),
-    )
-}
-
-fn rotate_ring(ring: &LineString<f64>, angle_degrees: u16) -> LineString<f64> {
-    let angle = (angle_degrees as f64).to_radians();
-    let (sin, cos) = angle.sin_cos();
-    LineString::new(
-        ring.0
-            .iter()
-            .map(|coord| Coord {
-                x: coord.x * cos - coord.y * sin,
-                y: coord.x * sin + coord.y * cos,
-            })
-            .collect(),
-    )
-}
-
-fn translate_ring(ring: &LineString<f64>, dx: f64, dy: f64) -> LineString<f64> {
-    LineString::new(
-        ring.0
-            .iter()
-            .map(|coord| Coord {
-                x: coord.x + dx,
-                y: coord.y + dy,
-            })
-            .collect(),
-    )
-}
-
-fn required_bed_clearance(spacing: f64, simplification_tolerance: f64) -> f64 {
-    required_clearance(spacing) + simplification_tolerance
-}
-
-fn required_item_clearance(
-    spacing: f64,
-    left_simplification_tolerance: f64,
-    right_simplification_tolerance: f64,
-) -> f64 {
-    required_clearance(spacing) + left_simplification_tolerance + right_simplification_tolerance
-}
-
-fn required_clearance(spacing: f64) -> f64 {
-    spacing + GEOMETRY_CLEARANCE_EPSILON
-}
-
-fn plate_has_area_capacity(
-    plate: &Plate,
-    parts: &[PackablePart],
-    part_index: usize,
-    bed: &Bed,
-) -> bool {
-    let used = plate_used_area(plate, parts);
-    let next = parts[part_index].footprint.area;
-    used + next <= bed.usable.area() + AREA_CAPACITY_EPSILON
-}
-
-fn utilization(plate: &Plate, parts: &[PackablePart], printer: &PrinterProfile) -> f64 {
-    plate_used_area(plate, parts) / (printer.bed.x * printer.bed.y)
-}
-
-fn plate_used_area(plate: &Plate, parts: &[PackablePart]) -> f64 {
-    plate
-        .placements
-        .iter()
-        .map(|placement| parts[placement.part_index].footprint.area)
-        .sum::<f64>()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geo::Area;
+    use crate::{BedShape, UsableRect};
+    use geo::{Area, LineString, Polygon};
 
     fn test_bed(width: f64, height: f64) -> Bed {
         Bed {
@@ -1563,38 +837,6 @@ mod tests {
             shape: BedShape::Rectangle,
             keep_out_zones: vec![],
         }
-    }
-
-    #[test]
-    fn circle_segment_count_respects_radial_loss_target() {
-        let radius = 300.0;
-        let segments = circle_segments(radius);
-        let radial_loss = radius * (1.0 - (std::f64::consts::PI / segments as f64).cos());
-
-        assert!(segments >= CIRCLE_MIN_SEGMENTS);
-        assert!(
-            radial_loss <= CIRCLE_RADIAL_LOSS_TARGET,
-            "radial loss {radial_loss} exceeded target {CIRCLE_RADIAL_LOSS_TARGET}"
-        );
-    }
-
-    #[test]
-    fn keep_out_anchor_shapes_use_full_bed_coordinates() {
-        let mut bed = test_bed(60.0, 60.0);
-        bed.keep_out_zones = vec![KeepOutZone {
-            left: 20.0,
-            bottom: 15.0,
-            right: 30.0,
-            top: 25.0,
-        }];
-
-        let anchor_shapes = indexed_keep_out_shapes(&bed);
-        let bounds = anchor_shapes[0].bounds;
-
-        assert!(approx_eq(bounds.min().x, 20.0));
-        assert!(approx_eq(bounds.min().y, 15.0));
-        assert!(approx_eq(bounds.max().x, 30.0));
-        assert!(approx_eq(bounds.max().y, 25.0));
     }
 
     #[test]
@@ -1695,119 +937,6 @@ mod tests {
     }
 
     #[test]
-    fn area_capacity_gate_rejects_only_provably_full_plate() {
-        let parts = vec![
-            part_with_area("placed", 60.0),
-            part_with_area("exact-fill", 40.0),
-            part_with_area("too-much", 40.001),
-        ];
-        let plate = Plate {
-            index: 1,
-            placements: vec![Placement {
-                part_index: 0,
-                x: 0.0,
-                y: 0.0,
-                rotation_degrees: 0,
-            }],
-            utilization: 0.6,
-        };
-        let bed = test_bed(10.0, 10.0);
-
-        assert!(plate_has_area_capacity(&plate, &parts, 1, &bed));
-        assert!(!plate_has_area_capacity(&plate, &parts, 2, &bed));
-    }
-
-    #[test]
-    fn occupancy_grid_rejects_candidate_with_inner_overlap() {
-        let placed = IndexedPlacedShape {
-            footprint: MultiPolygon(vec![rectangle(0.0, 0.0, 20.0, 20.0)]),
-            bounds: Rect::new(Coord { x: 0.0, y: 0.0 }, Coord { x: 20.0, y: 20.0 }),
-            aabb_is_exact: true,
-            simplification_tolerance: 0.0,
-        };
-        let candidate = MultiPolygon(vec![rectangle(0.0, 0.0, 10.0, 10.0)]);
-        let cache = OccupancyGridCache::from_placed(&test_bed(40.0, 40.0), 1.0, 0.0, &[placed]);
-        let profile = CandidateProfile::new(&candidate, 0, Some(1.0)).unwrap();
-        let stamp = profile.stamp.as_ref().unwrap();
-
-        assert!(cache.fast_reject(stamp, 5.0, 5.0));
-    }
-
-    #[test]
-    fn occupancy_grid_does_not_reject_boundary_ambiguous_candidate() {
-        let placed = IndexedPlacedShape {
-            footprint: MultiPolygon(vec![rectangle(0.0, 0.0, 20.0, 20.0)]),
-            bounds: Rect::new(Coord { x: 0.0, y: 0.0 }, Coord { x: 20.0, y: 20.0 }),
-            aabb_is_exact: true,
-            simplification_tolerance: 0.0,
-        };
-        let candidate = MultiPolygon(vec![rectangle(0.0, 0.0, 10.0, 10.0)]);
-        let cache = OccupancyGridCache::from_placed(&test_bed(40.0, 40.0), 1.0, 0.0, &[placed]);
-        let profile = CandidateProfile::new(&candidate, 0, Some(1.0)).unwrap();
-        let stamp = profile.stamp.as_ref().unwrap();
-
-        assert!(!cache.fast_reject(stamp, 20.5, 0.0));
-    }
-
-    #[test]
-    fn occupancy_grid_preserves_pack_result() {
-        let parts = vec![
-            test_part(
-                "large",
-                MultiPolygon(vec![rectangle(0.0, 0.0, 24.0, 18.0)]),
-                432.0,
-            ),
-            test_part(
-                "medium",
-                MultiPolygon(vec![rectangle(0.0, 0.0, 16.0, 16.0)]),
-                256.0,
-            ),
-            test_part(
-                "small",
-                MultiPolygon(vec![rectangle(0.0, 0.0, 8.0, 8.0)]),
-                64.0,
-            ),
-        ];
-        let printer = PrinterProfile {
-            name: "test".to_owned(),
-            bed: crate::BedSize { x: 50.0, y: 50.0 },
-            bed_shape: crate::BedShape::Rectangle,
-            constraints: Default::default(),
-        };
-        let instances = [0, 0, 1, 1, 2, 2, 2, 2];
-
-        let with_grid = nest_parts_with_progress_options(
-            &printer,
-            0.5,
-            PlacementRotationStep::Ninety,
-            &parts,
-            &instances,
-            &|_| {},
-            NestOptions {
-                occupancy_grid: true,
-            },
-        )
-        .unwrap();
-        let without_grid = nest_parts_with_progress_options(
-            &printer,
-            0.5,
-            PlacementRotationStep::Ninety,
-            &parts,
-            &instances,
-            &|_| {},
-            NestOptions {
-                occupancy_grid: false,
-            },
-        )
-        .unwrap();
-
-        assert_eq!(
-            placement_signature(&with_grid.plates),
-            placement_signature(&without_grid.plates)
-        );
-    }
-
-    #[test]
     fn dense_non_rectangular_pack_result_is_golden_and_exactly_feasible() {
         let parts = dense_non_rectangular_parts();
         let printer = PrinterProfile {
@@ -1894,22 +1023,6 @@ mod tests {
             assert_close(analytic_bounds.min().y, transformed_bounds.min().y);
             assert_close(analytic_bounds.max().x, transformed_bounds.max().x);
             assert_close(analytic_bounds.max().y, transformed_bounds.max().y);
-        }
-    }
-
-    fn part_with_area(name: &str, area: f64) -> PackablePart {
-        PackablePart {
-            display_name: name.to_owned(),
-            source: crate::PartSource::Path(format!("{name}.stl").into()),
-            transform: crate::ModelTransform::default(),
-            mesh: crate::Mesh { triangles: vec![] },
-            footprint: crate::Footprint {
-                occupied: MultiPolygon(vec![]),
-                area,
-                island_count: 0,
-                canonical_fingerprint: name.to_owned(),
-                simplification_tolerance: 0.0,
-            },
         }
     }
 
@@ -2075,26 +1188,6 @@ mod tests {
                 placed.push(indexed);
             }
         }
-    }
-
-    fn placement_signature(plates: &[Plate]) -> Vec<Vec<(usize, f64, f64, u16)>> {
-        plates
-            .iter()
-            .map(|plate| {
-                plate
-                    .placements
-                    .iter()
-                    .map(|placement| {
-                        (
-                            placement.part_index,
-                            placement.x,
-                            placement.y,
-                            placement.rotation_degrees,
-                        )
-                    })
-                    .collect()
-            })
-            .collect()
     }
 
     fn placement_snapshot(plates: &[Plate]) -> Vec<Vec<String>> {
