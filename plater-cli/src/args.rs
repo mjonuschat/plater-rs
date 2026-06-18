@@ -1,8 +1,20 @@
 use camino::Utf8PathBuf;
-use clap::Parser;
+use clap::{Parser, Subcommand};
+use clap_complete::Shell;
 
 use crate::config::{Layout, Slicer};
 use crate::placement_report::PlacementReportFormat;
+
+/// Top-level subcommands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Generate shell completions to stdout.
+    Completions {
+        /// Shell to generate completions for.
+        #[arg(value_enum)]
+        shell: Shell,
+    },
+}
 
 /// Command-line arguments for the `plater-rs` binary.
 #[derive(Debug, Parser)]
@@ -10,16 +22,16 @@ use crate::placement_report::PlacementReportFormat;
 #[command(about = "Pack directory-based STL batches into 3MF print plates")]
 #[command(version)]
 pub struct Args {
-    /// Project TOML file describing printers and directory-based part sets.
+    /// Optional project TOML file. Defaults to ./plater.toml or ./prints.toml.
     #[arg(value_name = "PROJECT_CONFIG")]
-    pub project_config_path: Utf8PathBuf,
+    pub project_config_path: Option<Utf8PathBuf>,
 
     /// Optional set name to process from the project config.
-    #[arg(long = "set")]
+    #[arg(short = 'S', long = "set")]
     pub selected_set: Option<String>,
 
     /// Override the merged output directory.
-    #[arg(long)]
+    #[arg(short = 'o', long)]
     pub output_dir: Option<Utf8PathBuf>,
 
     /// Override the slicer compatibility target for generated 3MF output.
@@ -31,11 +43,11 @@ pub struct Args {
     pub layout: Option<Layout>,
 
     /// Resolve config and discovery without loading meshes, packing, or writing output.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
 
     /// Replace expected output files immediately before writing them.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub overwrite: bool,
 
     /// Remove plater-rs-recognized outputs for selected sets after packing succeeds.
@@ -43,15 +55,15 @@ pub struct Args {
     pub clean_output: bool,
 
     /// Total packing worker threads. Omit to let Rayon choose.
-    #[arg(long, value_parser = parse_thread_count)]
+    #[arg(short = 't', long, value_parser = parse_thread_count)]
     pub threads: Option<usize>,
 
     /// Number of independent sets to pack concurrently.
-    #[arg(long, default_value_t = 2, value_parser = parse_concurrency)]
+    #[arg(short = 'j', long, default_value_t = 2, value_parser = parse_concurrency)]
     pub concurrency: usize,
 
     /// Write a placement report under the output directory, optionally with this filename.
-    #[arg(long, value_name = "FILENAME", num_args = 0..=1, require_equals = true)]
+    #[arg(short = 'r', long, value_name = "FILENAME", num_args = 0..=1)]
     pub placement_report: Option<Option<String>>,
 
     /// Serialization format for `--placement-report`.
@@ -65,6 +77,17 @@ pub struct Args {
     /// Disable global config loading, including an explicit `--config` path.
     #[arg(long, conflicts_with = "global_config")]
     pub no_global_config: bool,
+
+    /// Suppress progress output on stderr while preserving errors.
+    #[arg(short = 'q', long)]
+    pub quiet: bool,
+
+    /// Continue processing other sets after per-set failures.
+    #[arg(long)]
+    pub keep_going: bool,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
 }
 
 fn parse_thread_count(input: &str) -> Result<usize, String> {
@@ -116,5 +139,64 @@ mod tests {
 
         assert_eq!(args.concurrency, 3);
         assert!(error.to_string().contains("invalid value"));
+    }
+
+    #[test]
+    fn project_config_is_optional_and_short_flags_parse() {
+        let args = Args::try_parse_from([
+            "plater-rs",
+            "-n",
+            "-q",
+            "-f",
+            "-S",
+            "brackets",
+            "-o",
+            "out",
+            "-t",
+            "4",
+            "-j",
+            "2",
+            "-r",
+            "placements.csv",
+        ])
+        .unwrap();
+
+        assert_eq!(args.project_config_path, None);
+        assert!(args.dry_run);
+        assert!(args.quiet);
+        assert!(args.overwrite);
+        assert_eq!(args.selected_set.as_deref(), Some("brackets"));
+        assert_eq!(
+            args.output_dir.as_deref(),
+            Some(camino::Utf8Path::new("out"))
+        );
+        assert_eq!(args.threads, Some(4));
+        assert_eq!(args.concurrency, 2);
+        assert_eq!(
+            args.placement_report,
+            Some(Some("placements.csv".to_owned()))
+        );
+    }
+
+    #[test]
+    fn placement_report_accepts_space_form_and_value_less_form() {
+        let named = Args::try_parse_from(["plater-rs", "--placement-report", "out.json"]).unwrap();
+        let defaulted = Args::try_parse_from(["plater-rs", "--placement-report"]).unwrap();
+
+        assert_eq!(named.placement_report, Some(Some("out.json".to_owned())));
+        assert_eq!(defaulted.placement_report, Some(None));
+    }
+
+    #[test]
+    fn completions_subcommand_parses_without_project_config() {
+        let args = Args::try_parse_from(["plater-rs", "completions", "zsh"]).unwrap();
+
+        assert!(matches!(
+            args.command,
+            Some(Command::Completions {
+                shell: clap_complete::Shell::Zsh
+            })
+        ));
+        assert_eq!(args.project_config_path, None);
     }
 }

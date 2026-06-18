@@ -15,6 +15,7 @@ anyhow.workspace = true
 camino.workspace = true
 chrono.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 csv.workspace = true
 directories.workspace = true
 plater-core = { path = "../plater-core", version = "0.8.0" }

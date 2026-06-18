@@ -38,12 +38,15 @@ pub fn run_from_env() -> Result<()> {
 /// footprints, packs each selected set, and writes one 3MF file per produced plate.
 pub fn run(args: Args) -> Result<()> {
     let command_started = Instant::now();
-    let project_dir = args
+    let project_config_path = args
         .project_config_path
+        .clone()
+        .context("PROJECT_CONFIG was not provided")?;
+    let project_dir = project_config_path
         .parent()
         .map(Utf8PathBuf::from)
         .unwrap_or_else(|| ".".into());
-    let project_text = read_to_string(&args.project_config_path)?;
+    let project_text = read_to_string(&project_config_path)?;
     let project = load_project_config(&project_text)?;
 
     let global_request = if args.no_global_config {
