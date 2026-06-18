@@ -42,23 +42,6 @@ struct Candidate {
     angle_degrees: u16,
 }
 
-impl Eq for Candidate {}
-
-impl PartialOrd for Candidate {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Candidate {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.y
-            .total_cmp(&other.y)
-            .then_with(|| self.x.total_cmp(&other.x))
-            .then_with(|| self.angle_degrees.cmp(&other.angle_degrees))
-    }
-}
-
 #[derive(Debug, Clone)]
 struct PlacedShape {
     footprint: MultiPolygon<f64>,
@@ -1010,8 +993,8 @@ fn generate_candidates(
         }
     }
 
-    candidates.sort();
-    candidates.dedup();
+    // The search scans every candidate and keeps the minimum placement key, so
+    // candidate ordering is not part of the result contract.
     candidates
 }
 

@@ -8,7 +8,7 @@ use crate::{Footprint, Mesh, PackError, PackWarning, Triangle};
 
 /// Positive clearance floor in millimeters. Exact contact is never feasible.
 pub const GEOMETRY_CLEARANCE_EPSILON: f64 = 0.001;
-/// Candidate coordinate quantization used for deterministic sorting and deduplication.
+/// Candidate coordinate quantization used for deterministic placement comparisons.
 pub const CANDIDATE_QUANTIZATION_STEP: f64 = GEOMETRY_CLEARANCE_EPSILON / 4.0;
 /// RDP simplification tolerance in millimeters for extracted footprints.
 pub const FOOTPRINT_SIMPLIFICATION_TOLERANCE: f64 = 0.1;
