@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.0] - 2026-06-18
+
+### Performance
+
+#### Nesting
+- Reuse occupancy grid across tolerances
+- Avoid polygon contains during grid rasterization
+- Skip candidate sorting
+- Reuse indexed anchors for candidates
+- Use cell offsets for occupancy stamps
+- Skip redundant centering collision checks
+- Evaluate candidates in parallel
+
+
+
 ## [0.7.0] - 2026-06-18
 
 ### Features
@@ -241,6 +256,7 @@ All notable changes to this project will be documented in this file.
 
 
 
+[0.8.0]: https://github.com/mjonuschat/plater-rs/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/mjonuschat/plater-rs/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/mjonuschat/plater-rs/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/mjonuschat/plater-rs/compare/v0.4.0...v0.5.0
