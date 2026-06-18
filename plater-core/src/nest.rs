@@ -209,18 +209,19 @@ impl OccupancyGridCache {
         footprint: &MultiPolygon<f64>,
         clearance: f64,
     ) -> bool {
-        let cell = self.cell_polygon(col, row);
-        if footprint.contains(&cell) {
+        let half_diagonal = self.cell_size * 2.0_f64.sqrt() / 2.0;
+        let center = self.cell_center(col, row);
+        if clearance > half_diagonal
+            && Euclidean.distance(&center, footprint) <= clearance - half_diagonal
+        {
             return true;
         }
 
-        let half_diagonal = self.cell_size * 2.0_f64.sqrt() / 2.0;
         if clearance <= half_diagonal {
-            return false;
+            return footprint.contains(&self.cell_polygon(col, row));
         }
 
-        let center = self.cell_center(col, row);
-        Euclidean.distance(&center, footprint) <= clearance - half_diagonal
+        false
     }
 
     fn cell_polygon(&self, col: usize, row: usize) -> Polygon<f64> {
