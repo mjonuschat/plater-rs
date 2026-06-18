@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use chrono::Local;
 use clap::{CommandFactory, Parser};
 use plater_core::{BedSize, PackProgress, PackResult, PrinterProfile, ResolvedPart};
@@ -20,6 +20,7 @@ use crate::config::{
 use crate::discover::{discover_manifest, discover_set};
 use crate::errors::{self, CliResult};
 use crate::global_config::{GlobalConfigRequest, load_global_config, system_config_search_dirs};
+use crate::output::paths;
 use crate::output_control::{OutputReplacement, OutputSet, clean_outputs, remove_for_overwrite};
 use crate::placement_report::{
     PlacementReportContext, PlacementReportFailedSet, PlacementReportSet,
@@ -394,21 +395,21 @@ fn write_packed_set(
         )?;
     }
 
-    let set_output_dir = merged
-        .defaults
-        .output_dir
-        .join(&packed.set.printer)
-        .join(&packed.set.name);
-    let single_file_output_path = merged
-        .defaults
-        .output_dir
-        .join(&packed.set.printer)
-        .join(format!("{}.3mf", packed.set.name));
+    let single_file_output_path = paths::multi_bed_file(
+        &merged.defaults.output_dir,
+        &packed.set.printer,
+        &packed.set.name,
+    );
 
     match output_format {
         OutputFormat::PerPlate => {
             for plate in &packed.result.plates {
-                let path = set_output_dir.join(format!("plate_{:03}.3mf", plate.index));
+                let path = paths::per_plate_file(
+                    &merged.defaults.output_dir,
+                    &packed.set.printer,
+                    &packed.set.name,
+                    plate.index,
+                );
                 if replacement.overwrite {
                     remove_for_overwrite(&merged.defaults.output_dir, &path)?;
                 }
@@ -851,7 +852,7 @@ fn resolve_path(base: &Utf8PathBuf, path: &Utf8PathBuf) -> Utf8PathBuf {
 }
 
 fn plate_output_paths(
-    output_dir: &Utf8PathBuf,
+    output_dir: &Utf8Path,
     output_format: OutputFormat,
     packed: &PackedSet,
 ) -> Vec<Utf8PathBuf> {
@@ -861,16 +862,16 @@ fn plate_output_paths(
             .plates
             .iter()
             .map(|plate| {
-                output_dir
-                    .join(&packed.set.printer)
-                    .join(&packed.set.name)
-                    .join(format!("plate_{:03}.3mf", plate.index))
+                paths::per_plate_file(
+                    output_dir,
+                    &packed.set.printer,
+                    &packed.set.name,
+                    plate.index,
+                )
             })
             .collect(),
         OutputFormat::PrusaSlicerMulti | OutputFormat::OrcaSlicerMulti => {
-            let path = output_dir
-                .join(&packed.set.printer)
-                .join(format!("{}.3mf", packed.set.name));
+            let path = paths::multi_bed_file(output_dir, &packed.set.printer, &packed.set.name);
             packed.result.plates.iter().map(|_| path.clone()).collect()
         }
     }

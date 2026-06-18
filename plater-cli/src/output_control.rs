@@ -4,6 +4,8 @@ use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
 use directories::BaseDirs;
 
+use crate::output::paths;
+
 /// Output replacement behavior selected by CLI flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OutputReplacement {
@@ -56,9 +58,7 @@ pub fn remove_for_overwrite(output_dir: &Utf8Path, path: &Utf8Path) -> Result<()
 }
 
 fn clean_set_outputs(output_dir: &Utf8Path, root: &Utf8Path, set: &OutputSet) -> Result<()> {
-    let multi_file = output_dir
-        .join(&set.printer)
-        .join(format!("{}.3mf", set.set));
+    let multi_file = paths::multi_bed_file(output_dir, &set.printer, &set.set);
     if multi_file.exists() {
         if multi_file.is_dir() {
             bail!("recognized multi-bed output is a directory: {multi_file}");
@@ -69,7 +69,7 @@ fn clean_set_outputs(output_dir: &Utf8Path, root: &Utf8Path, set: &OutputSet) ->
             .with_context(|| format!("failed to remove recognized output: {multi_file}"))?;
     }
 
-    let plate_dir = output_dir.join(&set.printer).join(&set.set);
+    let plate_dir = paths::per_plate_dir(output_dir, &set.printer, &set.set);
     if plate_dir.exists() {
         if !plate_dir.is_dir() {
             bail!("recognized per-plate output path is not a directory: {plate_dir}");
