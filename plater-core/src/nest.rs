@@ -43,13 +43,6 @@ struct Candidate {
 }
 
 #[derive(Debug, Clone)]
-struct PlacedShape {
-    footprint: MultiPolygon<f64>,
-    placement: Placement,
-    simplification_tolerance: f64,
-}
-
-#[derive(Debug, Clone)]
 struct IndexedPlacedShape {
     footprint: MultiPolygon<f64>,
     bounds: Rect<f64>,
@@ -552,8 +545,7 @@ fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Placement> {
         options,
     } = search;
 
-    let placed_shapes = placed_shapes(plate, parts);
-    debug_assert_eq!(placed_shapes.len(), plate_cache.indexed_placed.len());
+    debug_assert_eq!(plate.placements.len(), plate_cache.indexed_placed.len());
 
     let candidate_shape = &parts[part_index].footprint.occupied;
     let candidate_tolerance = parts[part_index].footprint.simplification_tolerance;
@@ -570,8 +562,6 @@ fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Placement> {
     indexed_forbidden.extend_from_slice(&plate_cache.indexed_placed);
     let indexed_placed = &indexed_forbidden;
     let occupancy_grid = occupancy_grid_index.map(|index| &plate_cache.occupancy_grids[index]);
-    let mut anchor_shapes = keep_out_placed_shapes(bed);
-    anchor_shapes.extend(placed_shapes.iter().cloned());
     let mut best: Option<(Placement, Rect<f64>)> = None;
 
     for angle_degrees in rotation_step.angles() {
@@ -585,7 +575,7 @@ fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Placement> {
         let candidates = generate_candidates(
             bed,
             spacing,
-            &anchor_shapes,
+            indexed_placed,
             candidate_shape,
             candidate_tolerance,
             angle_degrees,
@@ -658,20 +648,6 @@ fn placement_can_improve_best(
     })
 }
 
-fn placed_shapes(plate: &Plate, parts: &[PackablePart]) -> Vec<PlacedShape> {
-    plate
-        .placements
-        .iter()
-        .map(|placement| PlacedShape {
-            footprint: parts[placement.part_index].footprint.occupied.clone(),
-            placement: *placement,
-            simplification_tolerance: parts[placement.part_index]
-                .footprint
-                .simplification_tolerance,
-        })
-        .collect()
-}
-
 fn keep_out_polygon(zone: KeepOutZone) -> Polygon<f64> {
     Polygon::new(
         LineString::new(vec![
@@ -716,22 +692,6 @@ fn indexed_keep_out_shapes(bed: &Bed) -> Vec<IndexedPlacedShape> {
                 aabb_is_exact: true,
                 simplification_tolerance: 0.0,
             })
-        })
-        .collect()
-}
-
-fn keep_out_placed_shapes(bed: &Bed) -> Vec<PlacedShape> {
-    bed.keep_out_zones
-        .iter()
-        .map(|zone| PlacedShape {
-            footprint: keep_out_shape(*zone),
-            placement: Placement {
-                part_index: 0,
-                x: zone.left,
-                y: zone.bottom,
-                rotation_degrees: 0,
-            },
-            simplification_tolerance: 0.0,
         })
         .collect()
 }
@@ -919,7 +879,7 @@ fn bed_is_rectangular(bed: &Bed) -> bool {
 fn generate_candidates(
     bed: &Bed,
     spacing: f64,
-    placed: &[PlacedShape],
+    placed: &[IndexedPlacedShape],
     candidate: &MultiPolygon<f64>,
     candidate_tolerance: f64,
     angle_degrees: u16,
@@ -959,13 +919,12 @@ fn generate_candidates(
     }
 
     for placed_shape in placed {
-        let placed = transform(&placed_shape.footprint, placed_shape.placement);
         let item_seed_clearance = required_item_clearance(
             spacing,
             candidate_tolerance,
             placed_shape.simplification_tolerance,
         ) + CANDIDATE_QUANTIZATION_STEP;
-        for anchor in ring_anchors(&placed) {
+        for anchor in ring_anchors(&placed_shape.footprint) {
             let mut anchor_xs = Vec::with_capacity(4);
             for corner_x in [candidate_bounds.min().x, candidate_bounds.max().x] {
                 anchor_xs.push(anchor.x - corner_x - item_seed_clearance);
@@ -1504,9 +1463,8 @@ mod tests {
             top: 25.0,
         }];
 
-        let anchor_shapes = keep_out_placed_shapes(&bed);
-        let transformed = transform(&anchor_shapes[0].footprint, anchor_shapes[0].placement);
-        let bounds = transformed.bounding_rect().unwrap();
+        let anchor_shapes = indexed_keep_out_shapes(&bed);
+        let bounds = anchor_shapes[0].bounds;
 
         assert!(approx_eq(bounds.min().x, 20.0));
         assert!(approx_eq(bounds.min().y, 15.0));
@@ -1516,18 +1474,19 @@ mod tests {
 
     #[test]
     fn candidate_generation_scales_linearly_with_anchor_count() {
-        let placed = PlacedShape {
-            footprint: subdivided_rectangle(60.0, 40.0, 100),
-            placement: Placement {
+        let placed = indexed_placed_shape_from_parts(
+            &subdivided_rectangle(60.0, 40.0, 100),
+            Placement {
                 part_index: 0,
                 x: 20.0,
                 y: 20.0,
                 rotation_degrees: 0,
             },
-            simplification_tolerance: 0.0,
-        };
+            0.0,
+        )
+        .unwrap();
         let candidate = subdivided_rectangle(10.0, 10.0, 1);
-        let anchor_count = ring_anchors(&transform(&placed.footprint, placed.placement)).len();
+        let anchor_count = ring_anchors(&placed.footprint).len();
 
         let candidates =
             generate_candidates(&test_bed(150.0, 150.0), 0.0, &[placed], &candidate, 0.0, 0);
