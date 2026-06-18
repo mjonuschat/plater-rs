@@ -141,23 +141,23 @@ pub(super) fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Pla
             angle_degrees,
         );
 
+        let context = SearchContext {
+            part_index,
+            candidate_profile: &candidate_profile,
+            bed,
+            spacing,
+            candidate_tolerance,
+            indexed_placed,
+            candidate_shape,
+            occupancy_grid,
+            best,
+        };
+
         let angle_best = candidates
             .par_iter()
             .enumerate()
             .filter_map(|(candidate_index, candidate)| {
-                candidate_choice_if_feasible(CandidateEvaluation {
-                    candidate: *candidate,
-                    candidate_index,
-                    part_index,
-                    candidate_profile: &candidate_profile,
-                    bed,
-                    spacing,
-                    candidate_tolerance,
-                    indexed_placed,
-                    candidate_shape,
-                    occupancy_grid,
-                    best,
-                })
+                candidate_choice_if_feasible(&context, *candidate, candidate_index)
             })
             .reduce_with(better_candidate_choice);
 
@@ -174,9 +174,7 @@ pub(super) fn best_placement_on_plate(search: PlacementSearch<'_>) -> Option<Pla
     best.map(|(placement, _)| placement)
 }
 
-struct CandidateEvaluation<'a> {
-    candidate: Candidate,
-    candidate_index: usize,
+struct SearchContext<'a> {
     part_index: usize,
     candidate_profile: &'a CandidateProfile,
     bed: &'a Bed,
@@ -188,54 +186,49 @@ struct CandidateEvaluation<'a> {
     best: Option<(Placement, Rect<f64>)>,
 }
 
-fn candidate_choice_if_feasible(input: CandidateEvaluation<'_>) -> Option<CandidateChoice> {
-    let CandidateEvaluation {
-        candidate,
-        candidate_index,
-        part_index,
-        candidate_profile,
-        bed,
-        spacing,
-        candidate_tolerance,
-        indexed_placed,
-        candidate_shape,
-        occupancy_grid,
-        best,
-    } = input;
+fn candidate_choice_if_feasible(
+    context: &SearchContext<'_>,
+    candidate: Candidate,
+    candidate_index: usize,
+) -> Option<CandidateChoice> {
     let placement = Placement {
-        part_index,
+        part_index: context.part_index,
         x: candidate.x,
         y: candidate.y,
         rotation_degrees: candidate.angle_degrees,
     };
-    let bounds = candidate_profile.bounds_at(placement.x, placement.y);
-    if !placement_can_improve_best(bounds, placement, best) {
+    let bounds = context
+        .candidate_profile
+        .bounds_at(placement.x, placement.y);
+    if !placement_can_improve_best(bounds, placement, context.best) {
         return None;
     }
 
     let feasible = match bounds_prefilter(
-        bed,
-        spacing,
-        candidate_tolerance,
-        indexed_placed,
+        context.bed,
+        context.spacing,
+        context.candidate_tolerance,
+        context.indexed_placed,
         bounds,
-        candidate_profile.aabb_is_exact,
+        context.candidate_profile.aabb_is_exact,
     ) {
         BoundsPrefilter::Reject => false,
         BoundsPrefilter::Clear => true,
         BoundsPrefilter::NeedsExact => {
-            if let (Some(grid), Some(stamp)) = (occupancy_grid, candidate_profile.stamp.as_ref())
-                && grid.fast_reject(stamp, placement.x, placement.y)
+            if let (Some(grid), Some(stamp)) = (
+                context.occupancy_grid,
+                context.candidate_profile.stamp.as_ref(),
+            ) && grid.fast_reject(stamp, placement.x, placement.y)
             {
                 return None;
             }
 
-            let transformed = transform(candidate_shape, placement);
+            let transformed = transform(context.candidate_shape, placement);
             exact_feasible_transformed(
-                bed,
-                spacing,
-                candidate_tolerance,
-                indexed_placed,
+                context.bed,
+                context.spacing,
+                context.candidate_tolerance,
+                context.indexed_placed,
                 &transformed,
             )
         }
@@ -566,6 +559,31 @@ mod tests {
             earlier,
             "generation index breaks exact key ties deterministically"
         );
+    }
+
+    #[test]
+    fn better_candidate_choice_uses_stable_candidate_index_for_equal_keys() {
+        let placement = Placement {
+            part_index: 0,
+            x: 1.0,
+            y: 1.0,
+            rotation_degrees: 0,
+        };
+        let bounds = Rect::new(Coord { x: 1.0, y: 1.0 }, Coord { x: 2.0, y: 2.0 });
+
+        let earlier = CandidateChoice {
+            placement,
+            bounds,
+            candidate_index: 3,
+        };
+        let later = CandidateChoice {
+            placement,
+            bounds,
+            candidate_index: 8,
+        };
+
+        assert_eq!(better_candidate_choice(later, earlier), earlier);
+        assert_eq!(better_candidate_choice(earlier, later), earlier);
     }
 
     #[test]
