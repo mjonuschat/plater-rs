@@ -101,7 +101,8 @@ placement report coordinates are post-centering coordinates. If a keep-out zone
 blocks the centered target, plater-rs preserves the valid packed layout and
 prints a warning.
 
-Manifest sources list exact files in user-specified order:
+Manifest sources list exact files in user-specified order. External manifests use
+`path`:
 
 ```toml
 [[sets]]
@@ -109,8 +110,26 @@ name = "listed"
 source = { type = "manifest", path = "./parts.txt" }
 ```
 
-Manifest paths resolve from the manifest file's directory. Blank lines and
-full-line `#` comments are ignored. A final all-digit token is a line quantity:
+Inline manifests use `files`:
+
+```toml
+[[sets]]
+name = "listed"
+source = { type = "manifest", files = [
+  "../STLs/parts/gear.stl 2",
+  "../STLs/parts/bracket_r90_s50.stl",
+  "../STLs/parts/pin_x4.stl",
+] }
+```
+
+External and inline manifest entries resolve from the project config directory,
+not from the external manifest file's directory. Input STL paths may contain
+`..` and may resolve outside the project directory, as long as they canonicalize
+to existing UTF-8 `.stl` files.
+
+Each inline `files` string uses the same grammar as one external manifest line.
+Blank lines and full-line `#` comments are ignored. A final all-digit token is a
+line quantity:
 
 ```text
 parts/gear.stl 2
@@ -118,7 +137,7 @@ parts/bracket_r90_s50.stl
 parts/pin_x4.stl
 ```
 
-Filename `_xN` quantity is active only when no line quantity is present.
+A manifest entry must not combine a line quantity with filename `_xN` quantity.
 Filename `_rN` and `_sN` transforms stay active with or without line quantities.
 Manifest `include` and `exclude` filters are ignored with a warning because the
 manifest is already an explicit list.
