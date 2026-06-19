@@ -43,11 +43,21 @@ pub(super) fn center_plates(
             plate.index
         );
 
-        let Some(bounds) = plate_bounds(plate, parts) else {
+        let Some(bounds) = plate_centering_bounds(plate, parts, spacing) else {
             continue;
         };
-        let dx = quantize(bed.usable.center_x() - (bounds.min().x + bounds.max().x) / 2.0);
-        let dy = quantize(bed.usable.center_y() - (bounds.min().y + bounds.max().y) / 2.0);
+        let dx = center_delta(
+            bounds.min().x,
+            bounds.max().x,
+            bed.usable.left,
+            bed.usable.right,
+        );
+        let dy = center_delta(
+            bounds.min().y,
+            bounds.max().y,
+            bed.usable.bottom,
+            bed.usable.top,
+        );
         let mut centered = plate.clone();
         for placement in &mut centered.placements {
             placement.x += dx;
@@ -177,6 +187,7 @@ fn validate_plate_layout(
     }
 }
 
+#[cfg(test)]
 fn plate_bounds(plate: &Plate, parts: &[PackablePart]) -> Option<Rect<f64>> {
     let mut bounds = None;
     for placement in &plate.placements {
@@ -188,6 +199,47 @@ fn plate_bounds(plate: &Plate, parts: &[PackablePart]) -> Option<Rect<f64>> {
         });
     }
     bounds
+}
+
+fn plate_centering_bounds(
+    plate: &Plate,
+    parts: &[PackablePart],
+    spacing: f64,
+) -> Option<Rect<f64>> {
+    let mut bounds = None;
+    for placement in &plate.placements {
+        let part = &parts[placement.part_index];
+        let shape = transform(&part.footprint.occupied, *placement);
+        let shape_bounds = shape.bounding_rect()?;
+        let clearance = required_bed_clearance(spacing, part.footprint.simplification_tolerance);
+        let inflated = Rect::new(
+            Coord {
+                x: shape_bounds.min().x - clearance,
+                y: shape_bounds.min().y - clearance,
+            },
+            Coord {
+                x: shape_bounds.max().x + clearance,
+                y: shape_bounds.max().y + clearance,
+            },
+        );
+        bounds = Some(match bounds {
+            None => inflated,
+            Some(current) => rect_union(current, inflated),
+        });
+    }
+    bounds
+}
+
+fn center_delta(min: f64, max: f64, target_min: f64, target_max: f64) -> f64 {
+    let desired = quantize((target_min + target_max) / 2.0 - (min + max) / 2.0);
+    let lower = target_min - min;
+    let upper = target_max - max;
+
+    if lower <= upper {
+        desired.max(lower).min(upper)
+    } else {
+        desired
+    }
 }
 
 fn rect_union(left: Rect<f64>, right: Rect<f64>) -> Rect<f64> {
@@ -239,6 +291,15 @@ mod tests {
     }
 
     fn rect_part(name: &str, width: f64, height: f64) -> PackablePart {
+        rect_part_with_tolerance(name, width, height, 0.0)
+    }
+
+    fn rect_part_with_tolerance(
+        name: &str,
+        width: f64,
+        height: f64,
+        simplification_tolerance: f64,
+    ) -> PackablePart {
         let occupied = MultiPolygon(vec![rect_poly(0.0, 0.0, width, height)]);
         PackablePart {
             display_name: name.to_owned(),
@@ -250,7 +311,7 @@ mod tests {
                 area: width * height,
                 island_count: 1,
                 canonical_fingerprint: name.to_owned(),
-                simplification_tolerance: 0.0,
+                simplification_tolerance,
             },
         }
     }
@@ -289,6 +350,11 @@ mod tests {
         assert_close(union.min().y, 20.0);
         assert_close(union.max().x, 35.0);
         assert_close(union.max().y, 45.0);
+    }
+
+    #[test]
+    fn center_delta_does_not_panic_when_span_cannot_fit() {
+        assert_close(center_delta(0.0, 20.0, 0.0, 10.0), -5.0);
     }
 
     #[test]
@@ -393,5 +459,40 @@ mod tests {
         assert_eq!(warnings, vec![PackWarning::CenteringSkipped { plate: 1 }]);
         assert_close(plates[0].placements[0].x, 1.0);
         assert_close(plates[0].placements[0].y, 1.0);
+    }
+
+    #[test]
+    fn center_plates_centers_clearance_envelope_for_asymmetric_edge_requirements() {
+        let parts = vec![
+            rect_part("low-tolerance", 5.0, 5.0),
+            rect_part_with_tolerance("high-tolerance", 5.0, 5.0, 0.1),
+        ];
+        let mut plates = vec![Plate {
+            index: 1,
+            placements: vec![
+                Placement {
+                    part_index: 0,
+                    x: 0.00125,
+                    y: 1.0,
+                    rotation_degrees: 0,
+                },
+                Placement {
+                    part_index: 1,
+                    x: 14.89875,
+                    y: 1.0,
+                    rotation_degrees: 0,
+                },
+            ],
+            utilization: 0.0,
+        }];
+        let bed = test_bed(20.0, 10.0);
+
+        let warnings = center_plates("test", &mut plates, &parts, &bed, 0.0).unwrap();
+
+        assert!(warnings.is_empty());
+        assert_close(plates[0].placements[0].x, 0.00125);
+        assert_close(plates[0].placements[0].y, 2.5);
+        assert_close(plates[0].placements[1].x, 14.89875);
+        assert_close(plates[0].placements[1].y, 2.5);
     }
 }
