@@ -10,9 +10,12 @@ shared-version = true
 consolidate-commits = true
 tag-name = "v{{version}}"
 tag-message = "v{{version}}"
-pre-release-commit-message = "chore(release): bump version to v{{version}}"
+pre-release-commit-message = """chore(release): bump version to v{{version}}
+
+Update the shared workspace version and changelog for the v{{version}} release.
+"""
 pre-release-hook = [
   "sh",
   "-c",
-  "if [ \"$CRATE_NAME\" = \"plater-cli\" ]; then git cliff --workdir \"$WORKSPACE_ROOT\" --unreleased --tag \"v$NEW_VERSION\" --prepend \"$WORKSPACE_ROOT/CHANGELOG.md\"; fi",
+  "cd \"$WORKSPACE_ROOT\" && if [ \"$CRATE_NAME\" = \"plater-cli\" ] && ! grep -q \"^## \\[$NEW_VERSION\\]\" CHANGELOG.md; then git cliff --unreleased --tag \"v$NEW_VERSION\" --prepend CHANGELOG.md; fi",
 ]
