@@ -11,4 +11,8 @@ consolidate-commits = true
 tag-name = "v{{version}}"
 tag-message = "v{{version}}"
 pre-release-commit-message = "chore(release): bump version to v{{version}}"
-pre-release-hook = ["git", "cliff", "--output", "CHANGELOG.md", "--tag", "v{{version}}"]
+pre-release-hook = [
+  "sh",
+  "-c",
+  "if [ \"$CRATE_NAME\" = \"plater-cli\" ]; then git cliff --workdir \"$WORKSPACE_ROOT\" --unreleased --tag \"v$NEW_VERSION\" --prepend \"$WORKSPACE_ROOT/CHANGELOG.md\"; fi",
+]

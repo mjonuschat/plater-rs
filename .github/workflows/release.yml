@@ -1,0 +1,179 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+-**"
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BIN_NAME: plater-rs
+  PROJECT_NAME: plater-rs
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  dist:
+    name: Dist
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        build:
+          - x86_64-linux
+          - aarch64-linux
+          - x86_64-macos
+          - aarch64-macos
+          - x86_64-windows
+          - aarch64-windows
+        include:
+          - build: x86_64-linux
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            native_test: true
+          - build: aarch64-linux
+            os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            linker: aarch64-linux-gnu-gcc
+            native_test: false
+          - build: x86_64-macos
+            os: macos-latest
+            target: x86_64-apple-darwin
+            native_test: false
+          - build: aarch64-macos
+            os: macos-latest
+            target: aarch64-apple-darwin
+            native_test: true
+          - build: x86_64-windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            native_test: true
+          - build: aarch64-windows
+            os: windows-latest
+            target: aarch64-pc-windows-msvc
+            native_test: false
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v7
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux cross-compilation tools
+        if: ${{ matrix.build == 'aarch64-linux' }}
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Cache cargo and target directories
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run cargo test
+        if: ${{ matrix.native_test }}
+        run: cargo test --workspace --locked
+
+      - name: Build release binary
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.linker }}
+        run: cargo build --target ${{ matrix.target }} --release --locked -p plater-cli
+
+      - name: Strip binary
+        if: ${{ matrix.os != 'windows-latest' }}
+        shell: bash
+        run: |
+          STRIP_CMD="strip"
+          if [ "${{ matrix.build }}" = "aarch64-linux" ]; then
+            STRIP_CMD="aarch64-linux-gnu-strip"
+          fi
+          "$STRIP_CMD" "target/${{ matrix.target }}/release/${BIN_NAME}"
+
+      - name: Package artifact directory
+        shell: bash
+        run: |
+          mkdir dist
+          cp LICENSE-MIT LICENSE-APACHE README.md dist/
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cp "target/${{ matrix.target }}/release/${BIN_NAME}.exe" dist/
+          else
+            cp "target/${{ matrix.target }}/release/${BIN_NAME}" dist/
+          fi
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: plater-rs-${{ matrix.build }}
+          path: dist
+
+  publish:
+    if: ${{ github.event_name == 'push' }}
+    permissions:
+      contents: write
+    name: Publish
+    needs: [dist]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+
+      - name: List downloaded artifacts
+        run: ls -al artifacts/
+
+      - name: Generate release notes
+        id: changelog
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --latest --strip header
+        env:
+          OUTPUT: CHANGES.md
+          GITHUB_REPO: ${{ github.repository }}
+
+      - name: Build release archives
+        shell: bash
+        run: |
+          set -ex
+
+          rm -rf tmp
+          mkdir tmp
+          mkdir dist
+
+          for dir in artifacts/plater-rs-* ; do
+              platform=${dir#"artifacts/plater-rs-"}
+              unset exe
+              if [[ $platform =~ "windows" ]]; then
+                  exe=".exe"
+              fi
+              pkgname="${PROJECT_NAME}-${TAG}-${platform}"
+              mkdir "tmp/$pkgname"
+              mv "$dir/$BIN_NAME$exe" "tmp/$pkgname"
+              cp "$dir/LICENSE-MIT" "$dir/LICENSE-APACHE" "$dir/README.md" "tmp/$pkgname/"
+              chmod +x "tmp/$pkgname/$BIN_NAME$exe"
+
+              if [ "$exe" = "" ]; then
+                  tar cJf "dist/$pkgname.tar.xz" -C tmp "$pkgname"
+              else
+                  (cd tmp && 7z a -r "../dist/$pkgname.zip" "$pkgname")
+              fi
+          done
+
+      - name: Upload binaries to release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/*
+          file_glob: true
+          tag: ${{ github.ref }}
+          release_name: "plater-rs ${{ github.ref_name }}"
+          overwrite: true
+          body: ${{ steps.changelog.outputs.content }}
