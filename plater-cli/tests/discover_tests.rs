@@ -189,11 +189,18 @@ fn inline_manifest_does_not_split_embedded_newlines() {
     let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
     touch(&root.join("parts/gear.stl"));
     touch(&root.join("parts/lever.stl"));
-    let files = vec!["parts/gear.stl\nparts/lever.stl".to_owned()];
+    for entry in [
+        "parts/gear.stl\nparts/lever.stl",
+        "parts/gear.stl\n2",
+        "# comment\nparts/gear.stl",
+    ] {
+        let files = vec![entry.to_owned()];
 
-    let error = discover_inline_manifest(&files, &root, ModelTransform::default()).unwrap_err();
+        let error = discover_inline_manifest(&files, &root, ModelTransform::default()).unwrap_err();
 
-    assert!(format!("{error:#}").contains("inline manifest entry 1"));
+        assert!(format!("{error:#}").contains("inline manifest entry 1"));
+        assert!(format!("{error:#}").contains("embedded newline"));
+    }
 }
 
 #[test]

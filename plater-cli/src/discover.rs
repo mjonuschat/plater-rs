@@ -98,7 +98,7 @@ pub fn discover_inline_manifest(
     )
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ManifestEntryKind {
     External,
     Inline,
@@ -127,6 +127,11 @@ where
     for (entry_index, raw_entry) in entries.into_iter().enumerate() {
         let entry_number = entry_index + 1;
         let entry_label = entry_kind.label(entry_number);
+        if entry_kind == ManifestEntryKind::Inline
+            && (raw_entry.contains('\n') || raw_entry.contains('\r'))
+        {
+            bail!("{entry_label} contains an embedded newline");
+        }
         let trimmed = raw_entry.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
