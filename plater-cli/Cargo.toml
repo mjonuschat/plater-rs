@@ -18,7 +18,7 @@ clap.workspace = true
 clap_complete.workspace = true
 csv.workspace = true
 directories.workspace = true
-plater-core = { path = "../plater-core", version = "0.11.0" }
+plater-core = { path = "../plater-core", version = "0.11.1" }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
