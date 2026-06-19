@@ -66,42 +66,72 @@ pub fn discover_set(
 /// Discovers STL parts from a line-based manifest in explicit manifest order.
 pub fn discover_manifest(
     manifest_path: &Utf8Path,
+    entry_base_dir: &Utf8Path,
     default_transform: ModelTransform,
 ) -> Result<Vec<ResolvedPart>> {
     let manifest_path = canonicalize_file(manifest_path)
         .with_context(|| format!("manifest file is missing or unreadable: {manifest_path}"))?;
-    let manifest_dir = manifest_path
-        .parent()
-        .map(Utf8PathBuf::from)
-        .unwrap_or_else(|| ".".into());
     let text = fs::read_to_string(&manifest_path)
         .with_context(|| format!("manifest file is not valid UTF-8: {manifest_path}"))?;
 
+    discover_manifest_entries(
+        text.lines(),
+        entry_base_dir,
+        default_transform,
+        ManifestEntryKind::External,
+        format!("manifest resolves to no STL files: {manifest_path}"),
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ManifestEntryKind {
+    External,
+    #[allow(dead_code)]
+    Inline,
+}
+
+impl ManifestEntryKind {
+    fn label(self, entry_number: usize) -> String {
+        match self {
+            Self::External => format!("manifest line {entry_number}"),
+            Self::Inline => format!("inline manifest entry {entry_number}"),
+        }
+    }
+}
+
+fn discover_manifest_entries<'a, I>(
+    entries: I,
+    entry_base_dir: &Utf8Path,
+    default_transform: ModelTransform,
+    entry_kind: ManifestEntryKind,
+    empty_message: String,
+) -> Result<Vec<ResolvedPart>>
+where
+    I: IntoIterator<Item = &'a str>,
+{
     let mut discovered = Vec::new();
-    for (line_index, raw_line) in text.lines().enumerate() {
-        let line_number = line_index + 1;
-        let trimmed = raw_line.trim();
+    for (entry_index, raw_entry) in entries.into_iter().enumerate() {
+        let entry_number = entry_index + 1;
+        let entry_label = entry_kind.label(entry_number);
+        let trimmed = raw_entry.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
 
         let (entry_text, line_quantity) = split_manifest_quantity(trimmed)
-            .with_context(|| format!("invalid manifest quantity on line {line_number}"))?;
-        let entry_path = manifest_dir.join(entry_text);
-        let path = canonicalize_manifest_entry(&entry_path, line_number)?;
+            .with_context(|| format!("invalid manifest quantity on {entry_label}"))?;
+        let entry_path = entry_base_dir.join(entry_text);
+        let path = canonicalize_manifest_entry(&entry_path, &entry_label)?;
         if !is_stl_path(path.as_std_path()) {
-            bail!("manifest line {line_number} is not an STL file: {path}");
+            bail!("{entry_label} is not an STL file: {path}");
         }
 
         let file_name = path.file_name().unwrap_or_default().to_owned();
-        let mut parsed = parse_part_filename(&file_name, default_transform).with_context(|| {
-            format!("invalid filename directives on manifest line {line_number}")
-        })?;
+        let mut parsed = parse_part_filename(&file_name, default_transform)
+            .with_context(|| format!("invalid filename directives on {entry_label}"))?;
         if let Some(quantity) = line_quantity {
             if parsed.has_quantity_directive {
-                bail!(
-                    "manifest line {line_number} combines a line quantity with filename quantity: {file_name}"
-                );
+                bail!("{entry_label} combines a line quantity with filename quantity: {file_name}");
             }
             parsed.quantity = quantity;
         }
@@ -109,7 +139,7 @@ pub fn discover_manifest(
     }
 
     if discovered.is_empty() {
-        bail!("manifest resolves to no STL files: {manifest_path}");
+        bail!("{empty_message}");
     }
 
     Ok(build_resolved_parts(discovered))
@@ -337,21 +367,14 @@ fn canonicalize_file(path: &Utf8Path) -> Result<Utf8PathBuf> {
         .map_err(|path| anyhow!("file path is not valid UTF-8: {}", path.display()))
 }
 
-fn canonicalize_manifest_entry(path: &Utf8Path, line_number: usize) -> Result<Utf8PathBuf> {
-    let path = fs::canonicalize(path)
-        .with_context(|| format!("manifest line {line_number} path is missing: {path}"))?;
+fn canonicalize_manifest_entry(path: &Utf8Path, entry_label: &str) -> Result<Utf8PathBuf> {
+    let path =
+        fs::canonicalize(path).with_context(|| format!("{entry_label} path is missing: {path}"))?;
     if !path.is_file() {
-        bail!(
-            "manifest line {line_number} path is not a file: {}",
-            path.display()
-        );
+        bail!("{entry_label} path is not a file: {}", path.display());
     }
-    Utf8PathBuf::from_path_buf(path).map_err(|path| {
-        anyhow!(
-            "manifest line {line_number} path is not valid UTF-8: {}",
-            path.display()
-        )
-    })
+    Utf8PathBuf::from_path_buf(path)
+        .map_err(|path| anyhow!("{entry_label} path is not valid UTF-8: {}", path.display()))
 }
 
 fn is_hidden(entry: &DirEntry) -> bool {

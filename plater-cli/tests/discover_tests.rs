@@ -124,7 +124,8 @@ fn manifest_preserves_line_order_repeats_and_line_quantities() {
     )
     .unwrap();
 
-    let parts = discover_manifest(&root.join("parts.txt"), ModelTransform::default()).unwrap();
+    let parts =
+        discover_manifest(&root.join("parts.txt"), &root, ModelTransform::default()).unwrap();
 
     assert_eq!(parts.len(), 3);
     assert_eq!(parts[0].display_name, "gear");
@@ -138,13 +139,41 @@ fn manifest_preserves_line_order_repeats_and_line_quantities() {
 }
 
 #[test]
+fn external_manifest_entries_resolve_from_project_config_dir() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    let project_dir = root.join("prints/widget");
+    let manifest_dir = project_dir.join("manifests");
+    let stl_path = root.join("STLs/DirA/gear.stl");
+    touch(&stl_path);
+    fs::create_dir_all(&manifest_dir).unwrap();
+    fs::write(manifest_dir.join("parts.txt"), "../../STLs/DirA/gear.stl\n").unwrap();
+
+    let parts = discover_manifest(
+        &manifest_dir.join("parts.txt"),
+        &project_dir,
+        ModelTransform::default(),
+    )
+    .unwrap();
+
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].display_name, "gear");
+    let expected =
+        camino::Utf8PathBuf::from_path_buf(fs::canonicalize(&stl_path).unwrap()).unwrap();
+    match &parts[0].source {
+        plater_core::PartSource::Path(path) => assert_eq!(path, &expected),
+    }
+}
+
+#[test]
 fn manifest_filename_quantity_is_active_without_line_quantity() {
     let temp = Builder::new().prefix("plater").tempdir().unwrap();
     let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
     touch(&root.join("gear_x4_r90.stl"));
     fs::write(root.join("parts.txt"), "gear_x4_r90.stl\n").unwrap();
 
-    let parts = discover_manifest(&root.join("parts.txt"), ModelTransform::default()).unwrap();
+    let parts =
+        discover_manifest(&root.join("parts.txt"), &root, ModelTransform::default()).unwrap();
 
     assert_eq!(parts[0].display_name, "gear");
     assert_eq!(parts[0].quantity, 4);
@@ -158,7 +187,8 @@ fn manifest_line_quantity_plus_filename_quantity_is_rejected() {
     touch(&root.join("gear_x4.stl"));
     fs::write(root.join("parts.txt"), "gear_x4.stl 2\n").unwrap();
 
-    let error = discover_manifest(&root.join("parts.txt"), ModelTransform::default()).unwrap_err();
+    let error =
+        discover_manifest(&root.join("parts.txt"), &root, ModelTransform::default()).unwrap_err();
 
     assert!(format!("{error:#}").contains("line 1"));
     assert!(format!("{error:#}").contains("filename quantity"));
@@ -170,7 +200,8 @@ fn manifest_missing_entry_reports_line_and_resolved_path() {
     let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
     fs::write(root.join("parts.txt"), "parts/gear.stl two\n").unwrap();
 
-    let error = discover_manifest(&root.join("parts.txt"), ModelTransform::default()).unwrap_err();
+    let error =
+        discover_manifest(&root.join("parts.txt"), &root, ModelTransform::default()).unwrap_err();
 
     assert!(format!("{error:#}").contains("line 1"));
     assert!(format!("{error:#}").contains("parts/gear.stl two"));
@@ -183,7 +214,8 @@ fn manifest_non_stl_entry_is_rejected_with_line_number() {
     fs::write(root.join("readme.txt"), "not stl").unwrap();
     fs::write(root.join("parts.txt"), "readme.txt\n").unwrap();
 
-    let error = discover_manifest(&root.join("parts.txt"), ModelTransform::default()).unwrap_err();
+    let error =
+        discover_manifest(&root.join("parts.txt"), &root, ModelTransform::default()).unwrap_err();
 
     assert!(format!("{error:#}").contains("line 1"));
     assert!(format!("{error:#}").contains("STL"));

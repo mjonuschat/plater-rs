@@ -31,7 +31,7 @@ pub(super) fn discover_one_set(
             files: None,
         } => {
             let manifest_path = resolve_path(project_dir, path);
-            discover_manifest(&manifest_path, set_transform)
+            discover_manifest(&manifest_path, project_dir, set_transform)
         }
         SourceConfig::Manifest {
             path: None,
