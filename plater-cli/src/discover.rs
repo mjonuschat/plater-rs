@@ -83,10 +83,24 @@ pub fn discover_manifest(
     )
 }
 
+/// Discovers STL parts from inline manifest entries in explicit manifest order.
+pub fn discover_inline_manifest(
+    files: &[String],
+    entry_base_dir: &Utf8Path,
+    default_transform: ModelTransform,
+) -> Result<Vec<ResolvedPart>> {
+    discover_manifest_entries(
+        files.iter().map(String::as_str),
+        entry_base_dir,
+        default_transform,
+        ManifestEntryKind::Inline,
+        "inline manifest resolves to no STL files".to_owned(),
+    )
+}
+
 #[derive(Debug, Clone, Copy)]
 enum ManifestEntryKind {
     External,
-    #[allow(dead_code)]
     Inline,
 }
 

@@ -1,7 +1,9 @@
 use std::fs;
 
 use camino::Utf8Path;
-use plater_cli::discover::{discover_manifest, discover_set, parse_part_filename};
+use plater_cli::discover::{
+    discover_inline_manifest, discover_manifest, discover_set, parse_part_filename,
+};
 use plater_core::ModelTransform;
 use tempfile::Builder;
 
@@ -136,6 +138,86 @@ fn manifest_preserves_line_order_repeats_and_line_quantities() {
     assert_eq!(parts[1].transform.scale_percent, 50);
     assert_eq!(parts[2].display_name, "gear_2");
     assert_eq!(parts[2].quantity, 1);
+}
+
+#[test]
+fn inline_manifest_preserves_order_repeats_quantities_and_directives() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    touch(&root.join("parts/gear.stl"));
+    touch(&root.join("parts/lever_r90_s50.stl"));
+    let files = vec![
+        "parts/gear.stl 2".to_owned(),
+        "".to_owned(),
+        "# comment".to_owned(),
+        "parts/lever_r90_s50.stl".to_owned(),
+        "parts/gear.stl".to_owned(),
+    ];
+
+    let parts = discover_inline_manifest(&files, &root, ModelTransform::default()).unwrap();
+
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0].display_name, "gear");
+    assert_eq!(parts[0].quantity, 2);
+    assert_eq!(parts[1].display_name, "lever");
+    assert_eq!(parts[1].quantity, 1);
+    assert_eq!(parts[1].transform.model_rotation_degrees, 90);
+    assert_eq!(parts[1].transform.scale_percent, 50);
+    assert_eq!(parts[2].display_name, "gear_2");
+    assert_eq!(parts[2].quantity, 1);
+}
+
+#[test]
+fn inline_manifest_errors_use_files_array_index() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    let files = vec![
+        "# comment".to_owned(),
+        "".to_owned(),
+        "parts/missing.stl".to_owned(),
+    ];
+
+    let error = discover_inline_manifest(&files, &root, ModelTransform::default()).unwrap_err();
+
+    assert!(format!("{error:#}").contains("inline manifest entry 3"));
+    assert!(format!("{error:#}").contains("parts/missing.stl"));
+}
+
+#[test]
+fn inline_manifest_does_not_split_embedded_newlines() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    touch(&root.join("parts/gear.stl"));
+    touch(&root.join("parts/lever.stl"));
+    let files = vec!["parts/gear.stl\nparts/lever.stl".to_owned()];
+
+    let error = discover_inline_manifest(&files, &root, ModelTransform::default()).unwrap_err();
+
+    assert!(format!("{error:#}").contains("inline manifest entry 1"));
+}
+
+#[test]
+fn inline_manifest_line_quantity_plus_filename_quantity_is_rejected() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    touch(&root.join("gear_x4.stl"));
+    let files = vec!["gear_x4.stl 2".to_owned()];
+
+    let error = discover_inline_manifest(&files, &root, ModelTransform::default()).unwrap_err();
+
+    assert!(format!("{error:#}").contains("inline manifest entry 1"));
+    assert!(format!("{error:#}").contains("filename quantity"));
+}
+
+#[test]
+fn inline_manifest_resolving_to_no_stl_files_is_rejected() {
+    let temp = Builder::new().prefix("plater").tempdir().unwrap();
+    let root = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+    let files = vec!["".to_owned(), "# comment".to_owned()];
+
+    let error = discover_inline_manifest(&files, &root, ModelTransform::default()).unwrap_err();
+
+    assert!(format!("{error:#}").contains("inline manifest resolves to no STL files"));
 }
 
 #[test]
