@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use plater_core::ResolvedPart;
 
@@ -26,10 +26,18 @@ pub(super) fn discover_one_set(
             let directories = resolve_directories(project_dir, directories);
             discover_set(&directories, &set.include, &set.exclude, set_transform)
         }
-        SourceConfig::Manifest { path } => {
+        SourceConfig::Manifest {
+            path: Some(path),
+            files: None,
+        } => {
             let manifest_path = resolve_path(project_dir, path);
             discover_manifest(&manifest_path, set_transform)
         }
+        SourceConfig::Manifest {
+            path: None,
+            files: Some(_),
+        } => bail!("inline manifest discovery is not implemented yet"),
+        SourceConfig::Manifest { .. } => unreachable!("manifest source shape is validated"),
     }
     .with_context(|| format!("failed to discover set {}", set.name))?;
 

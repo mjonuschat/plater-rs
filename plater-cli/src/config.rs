@@ -304,7 +304,11 @@ pub enum SourceConfig {
     #[serde(rename = "manifest")]
     Manifest {
         /// Manifest path, resolved relative to the project config directory.
-        path: Utf8PathBuf,
+        #[serde(default)]
+        path: Option<Utf8PathBuf>,
+        /// Inline manifest lines parsed with the same grammar as an external manifest file.
+        #[serde(default)]
+        files: Option<Vec<String>>,
     },
 }
 
@@ -490,6 +494,8 @@ fn resolve_set_config(
         );
     }
 
+    validate_source_config(&set.name, &set.source)?;
+
     let resolved = ResolvedSetConfig {
         name: set.name,
         printer,
@@ -520,6 +526,17 @@ fn resolve_set_config(
         .with_context(|| format!("invalid model transform for set {}", resolved.name))?;
 
     Ok(resolved)
+}
+
+fn validate_source_config(set_name: &str, source: &SourceConfig) -> Result<()> {
+    if let SourceConfig::Manifest { path, files } = source {
+        match (path.is_some(), files.is_some()) {
+            (true, false) | (false, true) => {}
+            _ => bail!("set {set_name} manifest source requires exactly one of path or files"),
+        }
+    }
+
+    Ok(())
 }
 
 fn apply_defaults(defaults: &mut DefaultsConfig, partial: PartialDefaultsConfig) -> Result<()> {

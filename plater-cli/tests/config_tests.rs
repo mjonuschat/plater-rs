@@ -1,7 +1,7 @@
 use camino::Utf8PathBuf;
 use plater_cli::config::{
-    CliOverrides, DefaultsConfig, Layout, PlacementRotationStepConfig, Slicer, load_project_config,
-    merge_configs,
+    CliOverrides, DefaultsConfig, Layout, PlacementRotationStepConfig, Slicer, SourceConfig,
+    load_project_config, merge_configs,
 };
 use plater_cli::global_config::{ConfigSearchDirs, GlobalConfigRequest, load_global_config};
 use plater_core::{BedMargins, BedShape, KeepOutZone};
@@ -436,6 +436,91 @@ fn manifest_source_parses_and_include_exclude_warns() {
 
     assert!(merged.warnings.iter().any(|warning| {
         warning.contains("set listed uses manifest source")
+            && warning.contains("include/exclude filters are ignored")
+    }));
+}
+
+#[test]
+fn manifest_source_parses_inline_files() {
+    let project = load_project_config(
+        r#"
+        [[sets]]
+        name = "inline"
+        source = { type = "manifest", files = ["../STLs/gear.stl", "../STLs/lever.stl 2"] }
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
+
+    let SourceConfig::Manifest { path, files } = &merged.sets[0].source else {
+        panic!("expected manifest source");
+    };
+    assert_eq!(path, &None);
+    assert_eq!(
+        files.as_ref().unwrap(),
+        &vec![
+            "../STLs/gear.stl".to_owned(),
+            "../STLs/lever.stl 2".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn manifest_source_rejects_missing_path_and_files() {
+    let project = load_project_config(
+        r#"
+        [[sets]]
+        name = "empty"
+        source = { type = "manifest" }
+        "#,
+    )
+    .unwrap();
+
+    let error = merge_configs(None, project, CliOverrides::default()).unwrap_err();
+
+    assert!(
+        format!("{error:#}").contains("requires exactly one of path or files"),
+        "error={error:#}"
+    );
+}
+
+#[test]
+fn manifest_source_rejects_both_path_and_files() {
+    let project = load_project_config(
+        r#"
+        [[sets]]
+        name = "ambiguous"
+        source = { type = "manifest", path = "./parts.txt", files = ["part.stl"] }
+        "#,
+    )
+    .unwrap();
+
+    let error = merge_configs(None, project, CliOverrides::default()).unwrap_err();
+
+    assert!(
+        format!("{error:#}").contains("requires exactly one of path or files"),
+        "error={error:#}"
+    );
+}
+
+#[test]
+fn inline_manifest_include_exclude_warns() {
+    let project = load_project_config(
+        r#"
+        [[sets]]
+        name = "inline"
+        source = { type = "manifest", files = ["part.stl"] }
+        include = ["gear"]
+        exclude = ["draft"]
+        "#,
+    )
+    .unwrap();
+
+    let merged = merge_configs(None, project, CliOverrides::default()).unwrap();
+
+    assert!(merged.warnings.iter().any(|warning| {
+        warning.contains("set inline uses manifest source")
             && warning.contains("include/exclude filters are ignored")
     }));
 }
