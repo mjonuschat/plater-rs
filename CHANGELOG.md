@@ -2,6 +2,40 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.11.0] - 2026-06-19
+
+### Features
+
+#### Cli
+- Accept inline manifest config
+- Resolve manifest entries from project config
+- Parse inline manifest files
+- Discover inline manifest sources
+
+
+
+### Bug Fixes
+
+#### Cli
+- Reject multiline inline manifest entries
+
+
+#### Core
+- Center plates with clearance envelope
+
+
+#### Release
+- Generate changelog from repo root
+
+
+
+### Documentation
+
+#### General
+- Document inline manifest sources
+
+
+
 ## [0.10.0] - 2026-06-18
 
 ### Bug Fixes
