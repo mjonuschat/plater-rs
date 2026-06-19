@@ -1,9 +1,9 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use camino::Utf8PathBuf;
 use plater_core::ResolvedPart;
 
 use crate::config::{DefaultsConfig, ResolvedSetConfig, SourceConfig, set_model_transform};
-use crate::discover::{discover_manifest, discover_set};
+use crate::discover::{discover_inline_manifest, discover_manifest, discover_set};
 
 use super::config::{resolve_directories, resolve_path};
 
@@ -35,9 +35,11 @@ pub(super) fn discover_one_set(
         }
         SourceConfig::Manifest {
             path: None,
-            files: Some(_),
-        } => bail!("inline manifest discovery is not implemented yet"),
-        SourceConfig::Manifest { .. } => unreachable!("manifest source shape is validated"),
+            files: Some(files),
+        } => discover_inline_manifest(files, project_dir, set_transform),
+        SourceConfig::Manifest { .. } => {
+            unreachable!("manifest source validation requires exactly one of path or files")
+        }
     }
     .with_context(|| format!("failed to discover set {}", set.name))?;
 

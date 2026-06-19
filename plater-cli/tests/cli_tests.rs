@@ -162,6 +162,81 @@ fn dry_run_reports_manifest_parts_in_manifest_order() {
 }
 
 #[test]
+fn dry_run_external_manifest_entries_resolve_from_project_config_dir() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let project_dir = root.join("prints/widget");
+    let manifest_dir = project_dir.join("manifests");
+    let stls = root.join("STLs/DirA");
+    fs::create_dir_all(&manifest_dir).unwrap();
+    fs::create_dir_all(&stls).unwrap();
+    fs::write(stls.join("b_x2.stl"), b"solid empty\nendsolid empty\n").unwrap();
+    fs::write(stls.join("a.stl"), b"solid empty\nendsolid empty\n").unwrap();
+    fs::write(
+        manifest_dir.join("manifest.txt"),
+        "../../STLs/DirA/b_x2.stl\n../../STLs/DirA/a.stl 3\n",
+    )
+    .unwrap();
+
+    let config = project_dir.join("prints.toml");
+    fs::write(
+        &config,
+        r#"
+        [[sets]]
+        name = "listed"
+        source = { type = "manifest", path = "./manifests/manifest.txt" }
+        "#,
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Set: listed"))
+        .stdout(predicate::str::contains("b x2"))
+        .stdout(predicate::str::contains("a x3"));
+}
+
+#[test]
+fn dry_run_reports_inline_manifest_parts() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let project_dir = root.join("prints/widget");
+    let stls = root.join("STLs/DirA");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::create_dir_all(&stls).unwrap();
+    fs::write(stls.join("b_x2.stl"), b"solid empty\nendsolid empty\n").unwrap();
+    fs::write(stls.join("a.stl"), b"solid empty\nendsolid empty\n").unwrap();
+
+    let config = project_dir.join("prints.toml");
+    fs::write(
+        &config,
+        r#"
+        [[sets]]
+        name = "inline"
+        source = { type = "manifest", files = [
+            "../../STLs/DirA/b_x2.stl",
+            "../../STLs/DirA/a.stl 3",
+        ] }
+        "#,
+    )
+    .unwrap();
+
+    Command::cargo_bin("plater-rs")
+        .unwrap()
+        .arg(&config)
+        .arg("--dry-run")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Set: inline"))
+        .stdout(predicate::str::contains("b x2"))
+        .stdout(predicate::str::contains("a x3"));
+}
+
+#[test]
 fn omitted_project_config_uses_single_conventional_file_in_cwd() {
     let temp = tempdir().unwrap();
     let input = temp.path().join("input");
